@@ -395,21 +395,6 @@
       "layer": "extension"
     },
     {
-      "id": "B13",
-      "class": "B",
-      "severity": "P1",
-      "title": "工具契约（模型看到的描述 + 参数 schema）是从 Pi 0.84.2 捕获的，尚未按 0.85.1 重捕获",
-      "pi_basis": "references/pi-0.85.1/tool-contracts.json（由 scripts/pi-tool-contracts.py 从 0.85.1 快照提取）：7 个工具的 description 与参数集；0.85.1 的工具集多了 powershell（Windows）",
-      "nini_state": "已修（2026-10-23）：期望值改为**运行时值**——scripts/pi-tool-dump.mjs 执行 Pi 自己的createToolDefinition，把插值后的 description、参数 schema、promptSnippet、promptGuidelines 冻进references/pi-0.85.1/tool-contracts.json（此前用手抄的 0.84.2 文本，且 Pi 侧描述是带占位符的模板） **代码锚点**：`crates/nini-tools/tests/tool_contract_parity.rs` 的 `every_tool_contract_matches_pi_0_85_1`（7 个工具的契约逐字比对），期望值来自 `references/pi-0.85.1/tool-contracts.json`（由 `scripts/pi-tool-dump.mjs` 执行 Pi 自己的 createToolDefinition 产出）。",
-      "oracle": "crates/nini-tools/tests/tool_contract_parity.rs（7 个工具的 description / 参数 / snippet / guidelines 与 Pi 0.85.1 逐字一致）",
-      "status": "fixed",
-      "blocking_decision": null,
-      "round": "T1",
-      "exit_criterion": "python3 scripts/pi-tool-contracts.py --compare 退出 0；cargo test -p nini-tools --test tool_contract_parity 退出 0",
-      "machine_checkable": false,
-      "layer": "builtin"
-    },
-    {
       "id": "C5",
       "class": "C",
       "severity": "P2",
