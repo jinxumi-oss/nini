@@ -1069,7 +1069,7 @@ fn cleanup_baselines(baseline_dir: &std::path::Path, writes: &[String]) {
 }
 
 /// 哨兵：单元失败，按基线快照回滚写入文件。
-fn rollback_unit(baseline_dir: &std::path::Path, msg: &str) {
+fn rollback_unit(baseline_dir: &std::path::Path, _msg: &str) {
     // 遍历基线目录，恢复所有尚未清理的快照
     if let Ok(entries) = std::fs::read_dir(baseline_dir) {
         for entry in entries.flatten() {
@@ -1090,7 +1090,8 @@ fn rollback_unit(baseline_dir: &std::path::Path, msg: &str) {
             }
         }
     }
-    eprintln!("[sentry] 已执行回滚: {msg}");
+    // 回滚已完成（文件已按基线快照恢复）；不在 stderr 写日志——
+    // TUI 正在画屏，直接 eprintln 会破坏显示（见 nini-tui/tests/no_terminal_writes.rs）。
 }
 
 /// 从任务目录中推断路径的根。
