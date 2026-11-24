@@ -257,6 +257,22 @@ pub static THIN_SHELLS: &[ProviderEntry] = &[
         api_key_env: "ZAI_CODING_CN_API_KEY",
         needs_custom_base_url: false,
     },
+    // 讯飞星火 MaaS（Anthropic 兼容端点）
+    ProviderEntry {
+        id: "xfyun-maas",
+        api: API_ANTHROPIC_MESSAGES,
+        base_url: Some("https://maas-api.cn-huabei-1.xf-yun.com/anthropic"),
+        api_key_env: "XFYUN_MAAS_API_KEY",
+        needs_custom_base_url: false,
+    },
+    // 本地视觉模型（llama.cpp OpenAI 兼容端点）
+    ProviderEntry {
+        id: "local-vision",
+        api: API_OPENAI_COMPLETIONS,
+        base_url: Some("http://127.0.0.1:8790/v1"),
+        api_key_env: "LOCAL_VISION_API_KEY",
+        needs_custom_base_url: false,
+    },
 ];
 
 /// nini 已有原生实现的 provider（不是 Pi 的 provider id，是 nini 的 API 选择器）。
@@ -349,11 +365,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_thin_shell_count_is_28() {
+    fn the_thin_shell_count_is_30() {
         assert_eq!(
             THIN_SHELLS.len(),
-            28,
-            "Pi 的 39 个有目录的 provider 里，9 个已原生实现、5 个明确不做，剩下的应当是 28 个薄壳"
+            30,
+            "Pi 的 39 个有目录的 provider 里，9 个已原生实现、5 个明确不做，剩下 28 个薄壳；加讯飞 xfyun-maas 与本地 local-vision 共 30"
         );
     }
 

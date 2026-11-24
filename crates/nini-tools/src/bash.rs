@@ -92,7 +92,11 @@ impl Tool for BashTool {
             description: "Execute a bash command in the current working directory. Returns \
                           stdout and stderr. Output is truncated to last 2000 lines or 50KB \
                           (whichever is hit first). If truncated, full output is saved to a \
-                          temp file. Optionally provide a timeout in seconds."
+                          temp file. One call returns the COMPLETE output for that command — \
+                          do not re-run the same command to collect more. To wait for a \
+                          long-running task, make ONE call with a generous timeout rather \
+                          than starting it in the background and polling repeatedly. \
+                          Optionally provide a timeout in seconds."
                 .to_string(),
             input_schema: json!({
                 "type": "object",
@@ -320,6 +324,18 @@ impl Tool for BashTool {
             snippet: "Execute bash commands (ls, grep, find, etc.)".to_string(),
             guidelines: vec![
                 "You can inspect PI_* environment variables for current model and session details."
+                    .to_string(),
+                // Prevention 2 (feedback batching): one call returns the complete output.
+                // Compiler errors and test failures all come back in one go — collect
+                // them all before fixing, never fix one error at a time.
+                "A single bash call returns the FULL stdout and stderr for that command. 
+                 For builds and tests, collect ALL errors in one pass before fixing any of them."
+                    .to_string(),
+                // Prevention 3 (sync-wait primitive): the timeout is a blocking wait.
+                // One foreground call with a large timeout waits for the task to finish —
+                // never background a task and poll its output repeatedly.
+                "To wait for a long-running task, make one foreground call with a generous 
+                 timeout. Never start a background task and poll its output repeatedly."
                     .to_string(),
             ],
         })
@@ -564,6 +580,39 @@ mod tests {
         assert!(
             !resolved.starts_with("/bin/zsh") && !resolved.starts_with("/bin/fish"),
             "a login shell is not what Pi runs commands in: {resolved}"
+        );
+    }
+
+    /// Prevention: the bash tool's contribution carries the two anti-loop
+    /// guidelines — batch-collect all errors (Prevention 2) and use a foreground
+    /// blocking wait, never poll (Prevention 3). These are the tool-level mirror
+    /// of the system-prompt guidelines; the tool's own contract tells the model
+    /// the primitives exist.
+    #[test]
+    fn bash_contribution_carries_anti_loop_guidelines() {
+        let tool = BashTool::new();
+        let contrib = tool.system_prompt_contribution().unwrap();
+        let joined = contrib.guidelines.join("\n");
+        assert!(
+            joined.contains("collect ALL errors in one pass"),
+            "batch-collect guideline must be present: {joined}"
+        );
+        assert!(
+            joined.contains("Never start a background task and poll its output repeatedly"),
+            "no-poll guideline must be present: {joined}"
+        );
+        // The description itself also states the one-call-completes semantics.
+        let spec = tool.spec();
+        assert!(
+            spec.description
+                .contains("One call returns the COMPLETE output"),
+            "description must state one-call completes: {}",
+            spec.description
+        );
+        assert!(
+            spec.description.contains("polling repeatedly"),
+            "description must warn against polling: {}",
+            spec.description
         );
     }
 

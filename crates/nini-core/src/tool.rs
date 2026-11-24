@@ -582,6 +582,42 @@ pub fn build_system_prompt_with_contributions(
     all_guidelines.push("Be concise in your responses".to_string());
     all_guidelines.push("Show file paths clearly when working with files".to_string());
 
+    // ── Prevention: anti-loop strategy guidelines ────────────────────────
+    //
+    // Derived from real-session forensics (two incidents, see the analysis
+    // in `docs/plans/`): the loop is not a code bug, it is a *structural*
+    // condition. These guidelines are injected into every system prompt so
+    // the model is told the strategy **before** it enters the loop — a
+    // root-cause prevention, not a post-hoc interrupt.
+    //
+    // 1. Batch-collect all errors before fixing. The classic loop shape is
+    //    \"run → see one error → fix one → run → see next error → …". Compiler
+    //    errors and test failures are *naturally batchable*: one command
+    //    returns all of them. Fixing one at a time re-enters the loop forever.
+    //    Collect the complete error list first, then fix in one pass.
+    //
+    // 2. Never poll to wait for a background task. The other loop shape is
+    //    \"start background task → tail log → report → tail log again → …".
+    //    Each poll returns fast (looks like progress), the loop self-sustains.
+    //    Use a single foreground blocking call with a generous timeout instead;
+    //    a synchronous wait is one action, not a cycle.
+    //
+    // 3. Recognize repetition and change strategy. If the same tool call with
+    //    the same arguments keeps returning the same result, you are looping —
+    //    stop repeating it and try a fundamentally different approach.
+    all_guidelines.push(
+        "Collect ALL errors/failures in one pass before fixing any of them, then fix them in a single batch — never fix one error at a time and re-run repeatedly"
+            .to_string(),
+    );
+    all_guidelines.push(
+        "To wait for a long-running task, use a single foreground blocking command with a generous timeout — never start a background task and poll its log repeatedly"
+            .to_string(),
+    );
+    all_guidelines.push(
+        "If the same tool call with the same arguments keeps returning the same result, you are stuck in a loop — stop repeating it and switch to a different strategy entirely"
+            .to_string(),
+    );
+
     let mut out = base.unwrap_or("").to_string();
     out.push_str("\n\nAvailable tools:\n");
     if snippets.is_empty() {
@@ -734,6 +770,29 @@ mod system_prompt_tests {
         assert!(out.contains("- x: a snippet"), "{out}");
         // 工具自己没有 guideline，但固定的引导仍然在
         assert!(out.contains("- Be concise in your responses"), "{out}");
+    }
+
+    #[test]
+    fn anti_loop_guidelines_are_always_present() {
+        // Prevention: anti-loop strategy is a root-cause fix injected into
+        // every system prompt. Pin all three guidelines so a future refactor
+        // cannot silently drop them — each corresponds to one of the three
+        // structural conditions that produce loops in real sessions.
+        let reg = reg_with(vec![]);
+        let out = build_system_prompt_with_contributions(Some("base"), &reg).unwrap();
+
+        assert!(
+            out.contains("Collect ALL errors/failures in one pass"),
+            "batch-collect guideline must be present: {out}"
+        );
+        assert!(
+            out.contains("single foreground blocking command with a generous timeout"),
+            "no-poll guideline must be present: {out}"
+        );
+        assert!(
+            out.contains("you are stuck in a loop — stop repeating it"),
+            "recognize-repetition guideline must be present: {out}"
+        );
     }
 
     #[test]

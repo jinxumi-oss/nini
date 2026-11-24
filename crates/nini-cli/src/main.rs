@@ -81,7 +81,7 @@ struct Args {
     #[arg(short = 'p', long = "print")]
     print: Option<String>,
 
-    /// Provider name (`fixture | anthropic | openai | openai-responses | openai-compat`).
+    /// Provider name (`fixture | anthropic | openai | openai-responses | openai-compat | xfyun-maas | local-vision`).
     #[arg(long, env = "NINI_PROVIDER", default_value = "fixture")]
     provider: String,
 

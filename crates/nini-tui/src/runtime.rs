@@ -1715,6 +1715,59 @@ fn drop_and_signal(_text: String, done: Arc<Notify>) {
     done.notify_waiters();
 }
 
+/// v0.16: `/workflow` is an async multi-agent pipeline. Spawn it on the
+/// tokio runtime and write the result back when it finishes.
+fn spawn_workflow(shared: &SharedState, done: Arc<Notify>, requirement: String) {
+    use nini_core::workflow::{RoleProviders, WorkflowConfig, WorkflowEngine, WorkflowResult};
+
+    let task_id = format!("wf-{}", chrono::Utc::now().format("%Y%m%d-%H%M%S"));
+    let shared_arc = Arc::clone(shared);
+
+    tokio::task::spawn(async move {
+        let (provider, tools) = {
+            let g = lock_state(&shared_arc);
+            (
+                g.workflow_ctx.provider.clone(),
+                g.workflow_ctx.tools.clone(),
+            )
+        };
+
+        let Some(provider) = provider else {
+            let mut g = lock_state(&shared_arc);
+            g.push_assistant("[workflow] no provider available".to_string());
+            g.push_divider();
+            g.run_state.status = "ready".to_string();
+            done.notify_waiters();
+            return;
+        };
+
+        let work_dir = std::env::temp_dir().join("nini-workflow");
+        let _ = std::fs::create_dir_all(&work_dir);
+        let engine = WorkflowEngine::new(WorkflowConfig::new(&work_dir));
+        let providers = RoleProviders::shared(provider);
+
+        let result = engine
+            .run_pipeline_with_provider(&task_id, &requirement, providers, tools)
+            .await;
+
+        let mut g = lock_state(&shared_arc);
+        match &result {
+            WorkflowResult::Completed(msg) => {
+                g.push_assistant(format!("[workflow] {msg}"));
+            }
+            WorkflowResult::Stopped(msg) => {
+                g.push_assistant(format!("[workflow] stopped: {msg}"));
+            }
+            WorkflowResult::Failed(msg) => {
+                g.push_assistant(format!("[workflow] failed: {msg}"));
+            }
+        }
+        g.push_divider();
+        g.run_state.status = "ready".to_string();
+        done.notify_waiters();
+    });
+}
+
 /// Apply a confirmed selector's result to AppState. Returns the new model
 /// name if the selector was ModelSelector (caller writes to state).
 /// Persist a thinking level for the next run.
@@ -4390,6 +4443,23 @@ pub fn submit_user_input_inner(
                         g.run_state.status = "open_selector:settings".to_string();
                         let text_for_agent = text.clone();
                         return drop_and_signal(text_for_agent, done);
+                    }
+                    // v0.16: async multi-agent pipeline; spawn + write back.
+                    CommandId::Workflow => {
+                        let requirement = args.trim().to_string();
+                        if requirement.is_empty() {
+                            g.push_assistant("Usage: /workflow <task description>".to_string());
+                            g.push_divider();
+                            return;
+                        }
+                        g.push_assistant(
+                            "(workflow: scout -> planner -> gate -> worker -> verifier)"
+                                .to_string(),
+                        );
+                        g.push_divider();
+                        g.run_state.status = "workflow: running".to_string();
+                        spawn_workflow(shared, done.clone(), requirement);
+                        return;
                     }
                     _ => {}
                 }

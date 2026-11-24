@@ -1,13 +1,13 @@
 //! v0.8.3: Slash command registry — pure data, no dispatch logic.
 //!
-//! Holds the `CommandId` enum (28 variants), `CommandDef` struct
+//! Holds the `CommandId` enum (29 variants), `CommandDef` struct
 //! (name + description + argument hint), the static `REGISTRY`
 //! array, and the lookup helpers `by_name()` + `complete()`.
 //!
 //! Pure data module — no `AppState` access, no dispatch logic. The
 //! other sub-modules depend on this; this module depends on nothing.
 
-/// 28 slash commands (canonical order).
+/// 29 slash commands (canonical order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CommandId {
     Settings,
@@ -38,6 +38,8 @@ pub enum CommandId {
     Reload,
     Prompt,
     Quit,
+    /// v0.16: 多智能体工作流：调研→计划→计划审查→并行单元执行→单元验收→总审计。
+    Workflow,
 }
 
 pub struct CommandDef {
@@ -194,6 +196,13 @@ pub const REGISTRY: &[CommandDef] = &[
         Some("<name> [args]"),
     ),
     CommandDef::new(CommandId::Quit, "quit", "Quit (with confirmation)", None),
+    // v0.16: 多智能体工作流。触发 scout → planner → gate → worker（并行）→ verifier → report 的最小闭环。
+    CommandDef::new(
+        CommandId::Workflow,
+        "workflow",
+        "Run multi-agent workflow (scout→plan→gate→worker→verify)",
+        Some("[task description]"),
+    ),
 ];
 
 /// Look up a `CommandDef` by its slash-command name (without the leading `/`).
@@ -236,11 +245,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registry_has_28_commands() {
+    fn registry_has_29_commands() {
         assert_eq!(
             REGISTRY.len(),
-            28,
-            "expected 28 commands (23 Pi builtin + 1 nini /prompt + 4 v0.6 fixes)"
+            29,
+            "expected 29 commands (23 Pi builtin + 1 nini /prompt + 4 v0.6 fixes + 1 /workflow)"
         );
     }
 
@@ -319,7 +328,7 @@ mod tests {
         // v0.6 behavior: empty query returns ALL commands; the popup's
         // scroll_offset handles viewport clipping.
         let r = complete("", 5);
-        assert_eq!(r.len(), 28, "empty query should return all 28 commands");
+        assert_eq!(r.len(), 29, "empty query should return all 29 commands");
     }
 
     #[test]
