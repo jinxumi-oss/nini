@@ -255,6 +255,13 @@ impl From<ToolError> for AgentError {
     }
 }
 
+/// How many tool calls the repeat tracker remembers.
+///
+/// Prevention 1: only the recent calls matter — a repeat that happened
+/// far in the past is no longer relevant to the model's current decision.
+/// Keeping the window bounded keeps memory flat on a long run.
+pub(crate) const MAX_TRACKED_CALLS: usize = 200;
+
 /// Default maximum number of retry attempts for transient errors.
 /// Mirrors Pi's `_runDefaultCompaction` retry pattern (max 3 attempts
 /// in v0.84.3 for compaction; we use 3 for general LLM streaming too).
@@ -1001,6 +1008,59 @@ struct OverflowRecovery {
     retry: bool,
 }
 
+/// Prevention 1 — carry loop state in history.
+///
+/// Real-session forensics showed the loop persists because each iteration
+/// presents a *symmetric, unmarked* tool result to the model: it never sees
+/// "this is the Nth time this exact call returned the same thing". With no
+/// repetition signal in the input, any strategy can be repeated forever.
+///
+/// This tracker attaches a `[repeat: N]` marker to a tool result when the
+/// **same tool + same normalized arguments** has already produced a result
+/// with **identical content** in this run. The model then gets an explicit,
+/// unavoidable signal in its decision input — it can change strategy because
+/// the information now exists, not because we interrupted it.
+///
+/// Bounded: only the last `MAX_TRACKED_CALLS` tool calls are remembered so
+/// memory stays flat on long runs.
+#[derive(Debug, Default)]
+pub(crate) struct ToolRepeatTracker {
+    /// (tool_name, normalized_args, result_content) → count, in insertion
+    /// order; trimmed to [`MAX_TRACKED_CALLS`].
+    seen: std::collections::VecDeque<(String, String, String, u32)>,
+}
+
+impl ToolRepeatTracker {
+    /// Record a completed tool result. Returns the repeat count for this
+    /// identical (tool, args, content) triple — `1` means first occurrence
+    /// (no marker needed), `>1` means the result repeats and should carry
+    /// `[repeat: N]`.
+    fn record(&mut self, tool: &str, args: &str, content: &str) -> u32 {
+        // Find an existing entry with the same triple.
+        let mut count = 1;
+        let mut found = false;
+        for (e_tool, e_args, e_content, e_count) in self.seen.iter_mut() {
+            if *e_tool == tool && *e_args == args && *e_content == content {
+                *e_count += 1;
+                count = *e_count;
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            self.seen
+                .push_back((tool.to_string(), args.to_string(), content.to_string(), 1));
+        }
+        // Trim: keep memory flat. Only the most recent calls matter — a
+        // repeat that is far in the past is no longer relevant to the
+        // model's current decision.
+        while self.seen.len() > MAX_TRACKED_CALLS {
+            self.seen.pop_front();
+        }
+        count
+    }
+}
+
 /// The agent. Owns a provider, a tool registry, and the conversation history.
 pub struct Agent {
     provider: Arc<dyn Provider>,
@@ -1085,6 +1145,8 @@ pub struct Agent {
     /// Defaults to `NoopHooks` so existing callers see no behavior
     /// change. See `agent_hooks::AgentLoopHooks` for the trait.
     hooks: Arc<dyn crate::agent_hooks::AgentLoopHooks>,
+    /// Prevention 1: tool-result repetition tracker. See [`ToolRepeatTracker`].
+    tool_repeat: ToolRepeatTracker,
 }
 
 impl Agent {
@@ -1133,6 +1195,7 @@ impl Agent {
             consecutive_truncations: 0,
             last_compaction_tokens: None,
             hooks,
+            tool_repeat: ToolRepeatTracker::default(),
         }
     }
 
@@ -1747,6 +1810,25 @@ impl Agent {
         self.retry_attempt = attempt;
         self.set_phase(AgentPhase::Retrying { attempt });
         Some(attempt)
+    }
+
+    /// Prevention 1: annotate a tool result when this identical
+    /// (tool, args, content) triple has already been produced in this
+    /// run. Records the result and returns the content with a leading
+    /// `[repeat: N]` marker when the count is `> 1`.
+    ///
+    /// The marker is the **information** the model lacked in the loop
+    /// incidents: each iteration previously presented a symmetric,
+    /// unmarked result, so the model had no basis to change strategy. With
+    /// the signal in the input, the decision input itself carries the
+    /// fact that it is repeating.
+    fn annotate_tool_result(&mut self, tool: &str, args: &str, content: &str) -> String {
+        let count = self.tool_repeat.record(tool, args, content);
+        if count > 1 {
+            format!("[repeat: {count}] {content}")
+        } else {
+            content.to_string()
+        }
     }
 
     /// Compact the history the way Pi does: through the caller's hook when
@@ -3211,7 +3293,7 @@ impl Agent {
                 //    result so an abort during the drain path drops the
                 //    whole batch (we never partial-commit).
                 let mut aborted = false;
-                while let Some((idx, tc_id, tc_name, output)) = futures.next().await {
+                while let Some((idx, tc_id, tc_name, tc_args, output)) = futures.next().await {
                     if abort.is_aborted() {
                         aborted = true;
                         break;
@@ -3224,9 +3306,16 @@ impl Agent {
                     if idx < terminate_flags.len() {
                         terminate_flags[idx] = output.terminate;
                     }
+                    // Prevention 1: annotate the result if this identical
+                    // (tool, args, content) triple has already appeared in
+                    // this run. The marker rides on the content string, so
+                    // the wire shape is unchanged — the model now sees
+                    // "[repeat: N]" at the head of a result it has already
+                    // seen, and has the information to change strategy.
+                    let annotated = self.annotate_tool_result(&tc_name, &tc_args, &output.content);
                     tool_results_slots[idx] = Some(ContentBlock::ToolResult {
                         tool_use_id: tc_id,
-                        content: output.content,
+                        content: annotated,
                         is_error: output.is_error,
                     });
                     // v0.8.9 (P2-10): a slot just freed up — pull the
@@ -3437,7 +3526,10 @@ impl Agent {
 }
 
 /// One unit of work in the v0.8.9 (P2-10) worker pool: run a single
-/// tool call and report `(index, id, name, output)`.
+/// tool call and report `(index, id, name, input_json, output)`.
+///
+/// The `input_json` is carried through so the Prevention 1 repeat tracker
+/// can key on (tool, args, content) at result-assembly time.
 ///
 /// A named function rather than an inline `async move` block because the
 /// pool has two call sites (the initial fill and the per-completion
@@ -3449,8 +3541,9 @@ async fn dispatch_tool_call(
     tool_registry: ToolRegistry,
     config: RunConfig,
     abort: AbortHandle,
-) -> (usize, String, String, ToolOutput) {
+) -> (usize, String, String, String, ToolOutput) {
     let tc_name = spec.name.clone();
+    let tc_args = spec.input_json.clone();
     // Check abort at the start so a pre-aborted batch doesn't even begin
     // running its tool bodies.
     if abort.is_aborted() {
@@ -3458,11 +3551,12 @@ async fn dispatch_tool_call(
             idx,
             spec.id.clone(),
             tc_name,
+            tc_args,
             ToolOutput::err("[aborted before execution]".to_string()),
         );
     }
     let output = run_single_tool(&spec, &tool_registry, &config, &abort).await;
-    (idx, spec.id.clone(), tc_name, output)
+    (idx, spec.id.clone(), tc_name, tc_args, output)
 }
 
 /// v0.8.5: extract the per-tool-call execution body so it can be
@@ -5046,6 +5140,65 @@ mod tool_lifecycle_hook_tests {
             "expected at least 3 messages, got {}",
             agent.messages().len()
         );
+    }
+
+    /// Prevention 1: when a tool call repeats with identical args and
+    /// identical content, the tool result carries a `[repeat: N]` marker
+    /// from the second occurrence on. The marker is the information the
+    /// model lacked in the loop incidents — it is in the decision input,
+    /// not injected after the loop.
+    ///
+    /// Uses `OneToolCallProvider` (repeats the same call) + `ControllableTool`
+    /// (always returns "base output") so the (tool, args, content) triple is
+    /// identical on every turn. The backstop is small so the loop stops
+    /// after a few repetitions instead of 20,000.
+    #[tokio::test(flavor = "current_thread")]
+    async fn repeating_tool_result_gets_a_repeat_marker() {
+        let tool = Arc::new(ControllableTool::new());
+        let mut agent = agent_with_tool(tool);
+        use futures_util::StreamExt;
+        {
+            let s = agent.run(crate::AgentMessage::user("hi"));
+            tokio::pin!(s);
+            while let Some(_ev) = s.next().await {}
+        }
+
+        // Collect every tool-result content block in order.
+        let contents: Vec<String> = agent
+            .messages()
+            .iter()
+            .filter(|m| m.role == Role::Tool)
+            .flat_map(|m| {
+                m.content.iter().filter_map(|c| match c {
+                    ContentBlock::ToolResult { content, .. } => Some(content.clone()),
+                    _ => None,
+                })
+            })
+            .collect();
+
+        assert!(
+            contents.len() >= 2,
+            "the repeating provider must produce at least two tool results: {contents:?}"
+        );
+        // First occurrence: no marker.
+        assert_eq!(
+            contents[0], "base output",
+            "the first result carries no marker"
+        );
+        // Second occurrence: marker with count 2.
+        assert!(
+            contents[1].starts_with("[repeat: 2] base output"),
+            "the second result must carry [repeat: 2]: {}",
+            contents[1]
+        );
+        // Third: count 3.
+        if contents.len() >= 3 {
+            assert!(
+                contents[2].starts_with("[repeat: 3] base output"),
+                "the third result must carry [repeat: 3]: {}",
+                contents[2]
+            );
+        }
     }
 
     /// `before()` returning `Some(replaced_args)` causes the tool

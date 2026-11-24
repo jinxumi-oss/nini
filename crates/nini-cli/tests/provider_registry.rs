@@ -9,7 +9,7 @@
 //! 权威表在 `nini_ai::provider_registry`（只读），这份文件断言的是**实现**
 //! 跟得上那张表：
 //!
-//! 1. 表里 28 个薄壳，每一个都能被 `build_provider` 构造出来；
+//! 1. 表里 30 个薄壳，每一个都能被 `build_provider` 构造出来；
 //! 2. `provider_registry::all()`（= 原生实现 + 薄壳）里的每一个 id，都能
 //!    被 `build_provider` 认识；
 //! 3. 需要用户自己给 base URL 的 provider，在没有 base URL 时**显式拒绝**，
@@ -148,13 +148,17 @@ fn send_one(
 }
 
 // ---------------------------------------------------------------------------
-// 1. 28 个薄壳，每一个都能被构造出来
+// 1. 30 个薄壳，每一个都能被构造出来
 // ---------------------------------------------------------------------------
 
 #[test]
 fn every_thin_shell_builds_a_provider() {
     let entries: Vec<&'static ProviderEntry> = provider_registry::THIN_SHELLS.iter().collect();
-    assert_eq!(entries.len(), 28, "Pi 的薄壳表是 28 个");
+    assert_eq!(
+        entries.len(),
+        30,
+        "薄壳表是 30 个（28 Pi + xfyun-maas + local-vision）"
+    );
 
     let vars = shell_env(&entries);
     let vars: Vec<(&str, Option<&str>)> = vars

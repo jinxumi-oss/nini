@@ -62,6 +62,12 @@ pub fn dispatch(
         CommandId::Editor => cmd_editor(state, settings, args),
         CommandId::Hotkeys => cmd_hotkeys(state, settings, args),
         CommandId::Share => cmd_share(state, settings, args),
+        // `/workflow` 是异步长任务（多岗位模型调用），由 runtime 的 Enter
+        // 路径拦截后 spawn 到后台执行，不走同步 dispatch。这里仅作占位，
+        // 防止 match 不穷尽；若走到这里说明调用点漏了拦截。
+        CommandId::Workflow => {
+            CommandResult::error("/workflow 需要异步执行，请在输入框提交（而非直接调用 dispatch）")
+        }
     }
 }
 

@@ -1220,6 +1220,12 @@ pub struct AppState {
     pub model_state: ModelState,
     pub session_state: SessionState,
     pub ui_state: UiState,
+    /// v0.16 (workflow): 多智能体工作流的执行上下文。
+    ///
+    /// `/workflow` 命令需要 provider + tools + 工作目录来驱动
+    /// `WorkflowEngine`。这些资源在 TUI 启动时一次性注入，
+    /// 之后每个 `/workflow` 调用从这里取。
+    pub workflow_ctx: WorkflowContext,
 }
 
 // =================================================================
@@ -1868,6 +1874,32 @@ pub struct MouseClickRecord {
 }
 
 // =================================================================
+// WorkflowContext — 多智能体工作流的执行上下文（v0.16）
+// =================================================================
+
+/// `/workflow` 命令的执行上下文：一个 Provider 与一套工具。
+///
+/// 在 TUI 启动时一次性注入，之后每个 `/workflow` 调用从这里取，
+/// 驱动 [`nini_core::workflow::WorkflowEngine`]。
+///
+/// `provider` 是 `Option`：TUI 可能在 provider 构建失败时回落到
+/// fixture provider（`provider_fallback_reason` 有记录）。此时
+/// `/workflow` 会明确报错，而不是拿一个假 provider 跑工作流。
+#[derive(Clone, Default)]
+pub struct WorkflowContext {
+    pub provider: Option<Arc<dyn nini_core::provider::Provider>>,
+    pub tools: nini_core::tool::ToolRegistry,
+}
+
+impl std::fmt::Debug for WorkflowContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkflowContext")
+            .field("provider", &self.provider.as_ref().map(|p| p.name()))
+            .finish_non_exhaustive()
+    }
+}
+
+// =================================================================
 // Clone / Default impls (hand-written due to Box<dyn SelectorState>)
 // =================================================================
 
@@ -2155,6 +2187,7 @@ impl Clone for AppState {
             model_state: self.model_state.clone(),
             session_state: self.session_state.clone(),
             ui_state: self.ui_state.clone(),
+            workflow_ctx: self.workflow_ctx.clone(),
         }
     }
 }
@@ -2177,6 +2210,7 @@ impl Default for AppState {
             model_state: ModelState::default(),
             session_state: SessionState::default(),
             ui_state: UiState::default(),
+            workflow_ctx: WorkflowContext::default(),
         }
     }
 }

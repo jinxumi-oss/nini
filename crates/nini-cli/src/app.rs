@@ -712,6 +712,11 @@ pub(crate) async fn run_tui(cfg: AppConfig) -> Result<()> {
     // nini needed the same bridge because `RunConfig` is cloned once at
     // `run()` entry: the TUI updated `model_state.model` and the status bar
     // showed the new model, while every request kept going to the old one.
+    // v0.16: clone the provider + tools for the workflow context before the
+    // `move` closure takes ownership of the originals.
+    let workflow_provider = shared_provider.clone();
+    let workflow_tools = shared_tools.clone();
+
     let agent_driver: AgentDriver = Arc::new(move |user_msg, seed, sink, done| {
         let provider = shared_provider.clone();
         let tools = shared_tools.clone();
@@ -924,7 +929,15 @@ pub(crate) async fn run_tui(cfg: AppConfig) -> Result<()> {
         })
     });
 
-    run_tui_bootstrap(agent_driver, &cfg, skills_in_prompt, provider_error).await
+    run_tui_bootstrap(
+        agent_driver,
+        &cfg,
+        skills_in_prompt,
+        provider_error,
+        workflow_provider,
+        workflow_tools,
+    )
+    .await
 }
 
 /// Run the TUI itself with the given `AgentDriver`. This is the part
@@ -941,6 +954,10 @@ async fn run_tui_bootstrap(
     // The TUI has to say it out loud: a silent fallback is a user who
     // waits for an answer that will never come.
     provider_error: Option<String>,
+    // v0.16: the provider and tools the workflow engine needs. Injected
+    // into WorkflowContext so /workflow can spawn the multi-agent pipeline.
+    workflow_provider: std::sync::Arc<dyn Provider>,
+    workflow_tools: nini_core::tool::ToolRegistry,
 ) -> Result<()> {
     use nini_tui::run as run_tui_inner;
 
@@ -1049,6 +1066,10 @@ async fn run_tui_bootstrap(
                 state.run_state.status =
                     format!("loaded {skills_in_prompt} skills — type to begin");
             }
+            // v0.16: seed the workflow context so /workflow can spawn the
+            // multi-agent pipeline with the same provider and tools.
+            state.workflow_ctx.provider = Some(workflow_provider.clone());
+            state.workflow_ctx.tools = workflow_tools.clone();
         },
         agent_driver,
         &cfg.model,
