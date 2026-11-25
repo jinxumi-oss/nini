@@ -104,12 +104,25 @@ struct Args {
     /// Comma-separated secondary API key(s) for automatic fallback.
     /// When the primary provider returns a transient error (HTTP 5xx,
     /// 429, network), the request is retried against the next key.
-    /// Currently only honored by the `anthropic` provider.
+    ///
+    /// Honored by `anthropic`, by the built-in `openai` / `openai-compat` /
+    /// `openai-responses` / `google` / `deepseek` / `groq` / `mistral` /
+    /// `cohere`, by the thin shells, and by every provider a `models.json`
+    /// declares — `openai-completions`, `anthropic-messages`,
+    /// `openai-responses`, whatever dialect it speaks.
     #[arg(long, env = "NINI_FALLBACK_KEYS", value_delimiter = ',')]
     fallback_keys: Vec<String>,
 
     /// Comma-separated base URLs aligned with `--fallback-keys`. Empty
-    /// entries reuse the primary `ANTHROPIC_BASE_URL`.
+    /// entries reuse the primary provider's base URL.
+    ///
+    /// Only the providers that **have** a base URL layer take these: the
+    /// built-in `openai` / `openai-compat` / `google` / `deepseek` /
+    /// `groq` / `mistral` / `cohere` (their `*_BASE_URL`), the thin shells
+    /// (their `{ID}_BASE_URL`) and the providers a `models.json` declares
+    /// (their `baseUrl`). The built-in `openai-responses` has **no** base
+    /// URL layer — it reads no `*_BASE_URL` at all and always talks to
+    /// its built-in host — so for it only the credentials rotate.
     #[arg(long, env = "NINI_FALLBACK_BASE_URLS", value_delimiter = ',')]
     fallback_base_urls: Vec<String>,
 

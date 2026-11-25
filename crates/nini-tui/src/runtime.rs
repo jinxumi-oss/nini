@@ -469,7 +469,7 @@ impl AgentSink {
                     // P0.1: the assistant message holding the call must be
                     // written before its result. This is the first moment the
                     // turn's shape is known.
-                    s.session_flush_assistant();
+                    s.session_flush_assistant(None);
                     s.session_append_tool_result(
                         &id,
                         &name,
@@ -483,20 +483,28 @@ impl AgentSink {
                     s.push_divider();
                     // P0.1: a turn that made no tool call still has prose
                     // worth keeping, and nothing else would flush it.
-                    s.session_flush_assistant();
+                    s.session_flush_assistant(None);
                     // Flush session to disk on turn end. Errors are logged but
                     // never propagated — IO failures must not break the TUI.
                     s.session_flush();
                 }
                 AgentEventLite::Error(message) => {
-                    s.push_assistant_raw(format!("[error] {message}"));
+                    s.push_error_line(format!("[error] {message}"));
                 }
                 AgentEventLite::TurnFailed(message) => {
-                    // Record it, so a resumed session can show that the turn
-                    // failed rather than pretending it never happened.
-                    s.session_append_turn_error(&message);
+                    // The prose the provider had already streamed must not
+                    // be lost: it goes into the SAME assistant message as
+                    // the error, the way Pi does it
+                    // (`pi-messages.js:107-113` — the error is attached to
+                    // the message being accumulated).
+                    if !s.session_flush_assistant(Some(&message)) {
+                        // Nothing was streamed this turn, so there is no
+                        // message to carry the error: keep the "no content
+                        // + error" shape a failed turn has always had.
+                        s.session_append_turn_error(&message);
+                    }
                     s.session_flush();
-                    s.push_assistant_raw(format!("[error] {message}"));
+                    s.push_error_line(format!("[error] {message}"));
                     s.push_divider();
                 }
                 AgentEventLite::StopReason(label) => {
