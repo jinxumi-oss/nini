@@ -917,8 +917,23 @@ pub(crate) async fn run_tui(cfg: AppConfig) -> Result<()> {
                             // transcript, then fall through so the loop
                             // exits after this single error (no point
                             // polling a stream that's already errored).
+                            //
+                            // `TurnFailed`, not `Error`: `Error` is the
+                            // *transient notice* event ("retrying after a
+                            // transient error") and is transcript-only —
+                            // it never reaches the session file. This arm
+                            // is the **terminal** failure of the turn — any
+                            // run-level `Err(AgentError)`: the provider's
+                            // retry budget exhausted (HTTP 429 and
+                            // friends), a non-retryable provider error, or
+                            // the turn/iteration budget running out — so it
+                            // must go through `TurnFailed`: the only event
+                            // that writes the failed turn into the session
+                            // file (`stopReason=error` + `errorMessage`), so a
+                            // resumed session shows the failure instead of
+                            // silently losing the turn.
                             eprintln!("[nini] agent stream error: {e}");
-                            nini_tui::runtime::AgentEventLite::Error(e.to_string())
+                            nini_tui::runtime::AgentEventLite::TurnFailed(e.to_string())
                         }
                     };
                     sink.push(lite);

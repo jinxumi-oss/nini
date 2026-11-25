@@ -73,6 +73,15 @@ fn render_context_entries(entries: &[nini_core::SessionEntry]) -> Vec<Transcript
                 // v0.10 (R2h): a failed turn has no content blocks, so
                 // without this it rendered as nothing at all - a resumed
                 // session could not tell it had happened.
+                //
+                // v0.17: the notice goes **after** the content, not before.
+                // Pi appends the error to the message it was accumulating
+                // (`assistant-message.ts:172-193` — "Check if
+                // incomplete/failed - show after partial content"), so a
+                // resumed session reads as "what the model said, then why
+                // it stopped". The notice was rendered first, which put
+                // the error above the prose it belongs to.
+                let mut failure_notice = None;
                 if a.stop_reason == nini_core::entries::StopReason::Error
                     || a.stop_reason == nini_core::entries::StopReason::Aborted
                 {
@@ -80,7 +89,7 @@ fn render_context_entries(entries: &[nini_core::SessionEntry]) -> Vec<Transcript
                         .error_message
                         .clone()
                         .unwrap_or_else(|| "Unknown error".to_string());
-                    lines.push(TranscriptLine::StopNotice(format!("Error: {detail}")));
+                    failure_notice = Some(TranscriptLine::StopNotice(format!("Error: {detail}")));
                 }
                 for b in &a.content {
                     match b {
@@ -99,6 +108,9 @@ fn render_context_entries(entries: &[nini_core::SessionEntry]) -> Vec<Transcript
                         }),
                         _ => {}
                     }
+                }
+                if let Some(notice) = failure_notice {
+                    lines.push(notice);
                 }
             }
             AgentMessage::ToolResult(t) => {
@@ -2465,12 +2477,29 @@ impl AppState {
     ///
     /// No-op when nothing is buffered, so it is safe to call from both the
     /// tool-result path and `TurnEnd`.
-    pub fn session_flush_assistant(&mut self) {
+    ///
+    /// `error_message` is the failure that killed the turn this message
+    /// belongs to. Pi attaches it to the very message it was accumulating
+    /// (`pi-messages.js:107-113`: `Object.assign(partial, { stopReason:
+    /// event.reason, errorMessage: event.errorMessage, ... })`), so the
+    /// prose the provider had already streamed and the error live in ONE
+    /// message. `None` = the turn ended normally.
+    ///
+    /// A failed turn's pending **tool calls are not written**: the turn
+    /// died before the tools ran, so no `tool_result` will ever exist
+    /// for them, and a `tool_use` without its result breaks the session
+    /// format. When the turn produced nothing but such calls, `false` is
+    /// returned and the caller falls back to `session_append_turn_error`.
+    ///
+    /// Returns whether a message was actually written. `false` means there
+    /// was nothing buffered — the caller then knows the turn produced
+    /// nothing at all and may fall back to `session_append_turn_error`.
+    pub fn session_flush_assistant(&mut self, error_message: Option<&str>) -> bool {
         let Some(pending) = self.session_state.pending_assistant.take() else {
-            return;
+            return false;
         };
         if pending.text.is_empty() && pending.tool_calls.is_empty() {
-            return;
+            return false;
         }
 
         let mut content: Vec<nini_core::entries::ContentBlock> = Vec::new();
@@ -2489,16 +2518,41 @@ impl AppState {
                 content.push(nini_core::entries::ContentBlock::Text { text });
             }
         }
-        for call in &pending.tool_calls {
-            let args = call.args.clone().unwrap_or_default();
-            let arguments =
-                serde_json::from_str(&args).unwrap_or_else(|_| serde_json::Value::String(args));
-            content.push(nini_core::entries::ContentBlock::ToolCall {
-                id: call.id.clone(),
-                name: call.name.clone(),
-                arguments,
-            });
+        // A failed turn's tool calls never ran. The agent's error path
+        // returns **before** the straggler completion that would
+        // otherwise run the unfinished calls (`agent.rs`: the `Err(...)`
+        // propagates out of `run()`, the straggler block below the
+        // stream loop is never reached), so no `tool_result` will ever
+        // exist for them. Writing the `tool_use` would leave the session
+        // file with a call that has no result — the invariant every
+        // other assistant message keeps.
+        //
+        // So a failed turn keeps the prose and drops the calls. When the
+        // prose is empty too, the caller falls back to
+        // `session_append_turn_error` and the turn keeps the "no
+        // content + error" shape it has always had.
+        if error_message.is_none() {
+            for call in &pending.tool_calls {
+                let args = call.args.clone().unwrap_or_default();
+                let arguments =
+                    serde_json::from_str(&args).unwrap_or_else(|_| serde_json::Value::String(args));
+                content.push(nini_core::entries::ContentBlock::ToolCall {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    arguments,
+                });
+            }
+        } else if content.is_empty() {
+            return false;
         }
+
+        let (stop_reason, error_message) = match error_message {
+            Some(message) => (
+                nini_core::entries::StopReason::Error,
+                Some(message.to_string()),
+            ),
+            None => (nini_core::entries::StopReason::Stop, None),
+        };
 
         self.session_append_message(nini_core::entries::AgentMessage::Assistant(
             nini_core::entries::AssistantMessage {
@@ -2507,11 +2561,12 @@ impl AppState {
                 provider: String::new(),
                 model: String::new(),
                 usage: Default::default(),
-                stop_reason: nini_core::entries::StopReason::Stop,
-                error_message: None,
+                stop_reason,
+                error_message,
                 timestamp: chrono::Utc::now().timestamp_millis(),
             },
         ));
+        true
     }
 
     /// P0.1: persist one tool result as its own message, Pi-shaped.
@@ -2716,7 +2771,7 @@ impl AppState {
     pub fn push_user(&mut self, text: impl Into<String>) {
         // The previous assistant turn has to land before the new user
         // message, or the session reads back out of order.
-        self.session_flush_assistant();
+        self.session_flush_assistant(None);
         let s = text.into();
         Arc::make_mut(&mut self.transcript_state)
             .lines
@@ -2745,7 +2800,7 @@ impl AppState {
     /// write, without a second transcript line (the transcript already
     /// showed it when it was queued).
     pub fn deliver_queued_user(&mut self, text: impl Into<String>) {
-        self.session_flush_assistant();
+        self.session_flush_assistant(None);
         self.session_append(None, nini_core::Role::User, text.into());
     }
 
@@ -2790,6 +2845,23 @@ impl AppState {
                 existing.push_str(&s);
                 return;
             }
+        }
+        Arc::make_mut(&mut self.transcript_state)
+            .lines
+            .push(TranscriptLine::AssistantText(s));
+    }
+
+    /// 把一条错误通知作为**独立的一行**压进 transcript。
+    ///
+    /// `push_assistant_raw` 会**并入**上一行 `AssistantText` —— 对流式正文
+    /// （`TextDelta`）这是对的，对错误通知是错的：重试 3 次后失败的一轮
+    /// 会被渲染成**一行**，四条通知粘在一起（"[error] retrying…(attempt 1)
+    /// [error] retrying…(attempt 2)…[error] provider error: …"），
+    /// 用户根本读不出发生了什么。
+    pub fn push_error_line(&mut self, text: impl Into<String>) {
+        let s: String = text.into();
+        if s.is_empty() {
+            return;
         }
         Arc::make_mut(&mut self.transcript_state)
             .lines

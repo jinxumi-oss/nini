@@ -181,14 +181,14 @@ fn collapse_to_hunks(ops: &[(char, &str)], context: usize) -> Vec<DiffLine> {
             prev_change_end = Some(if k > 0 { k - 1 } else { 0 });
             i = k;
         } else {
-            // Pure context. If we're between hunks (prev_change_end
-            // set and we haven't emitted `…` yet), the change-handling
-            // branch will pick this up. Otherwise emit as leading or
-            // trailing context.
-            out.push(DiffLine {
-                sign: ' ',
-                content: ops[i].1.to_string(),
-            });
+            // Pure context. Do NOT emit here: the context surrounding a
+            // change is already handled by the change branch above — it
+            // emits the `context` lines before the change (pre-context,
+            // skipping farther lines behind a `…` separator) and the
+            // `context` lines after it (post-context). Emitting here too
+            // would (1) dump the whole file as leading context and
+            // (2) duplicate the inter-hunk context that the change branch
+            // has already emitted as pre-context. So just advance.
             i += 1;
         }
     }

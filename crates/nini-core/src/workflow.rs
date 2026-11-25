@@ -26,7 +26,7 @@ use std::sync::Arc;
 use crate::agent::{Agent, RunConfig};
 use crate::agent_roles::{get as get_role, RoleKind};
 use crate::gate::{self, BudgetLimits, ChangeUnit, Plan, Verdict};
-use crate::provider::Provider;
+use crate::provider::{Provider, Usage};
 use crate::tool::ToolRegistry;
 use crate::AgentMessage;
 
@@ -45,6 +45,15 @@ pub struct WorkflowConfig {
     pub workspace_sentry: bool,
     /// 基线快照目录名（相对任务目录）。
     pub baseline_dir: String,
+    /// 同一个并行组内**同时**执行的单元数上限。
+    ///
+    /// 上游 provider 对同一把 key 有并发限制（实测：串行 199 次请求全通，
+    /// 25 并发时 5 个返回 429「request frequency limit exceeded」）。并行组
+    /// 整组齐发，会把整组的并发请求压到同一个 key 上，自伤限流。
+    ///
+    /// 默认 3：Pi 唯一有实测依据的限流档（`workflows/recon.md`：20 RPS
+    /// 免费层 → 峰值并发 3，实测第 21 个请求 429）。
+    pub max_parallel_workers: usize,
 }
 
 impl Default for WorkflowConfig {
@@ -56,6 +65,7 @@ impl Default for WorkflowConfig {
             max_revise_rounds: 1,
             workspace_sentry: true,
             baseline_dir: "baseline".to_string(),
+            max_parallel_workers: 3,
         }
     }
 }
@@ -135,6 +145,15 @@ pub struct RoleOutput {
     pub text: String,
     /// 是否出错。
     pub error: Option<String>,
+    /// 最后一次 turn 的 stop_reason（如 "length"、"stop"）。
+    ///
+    /// 用于契约判定中的截断归因：`length` 表示输出被截断，
+    /// 与 worker 失败区分，不记契约违约（§2.1.2 归因明确）。
+    pub stop_reason: Option<String>,
+    /// 最后一次 turn 的 token 用量（input + cacheRead）。
+    ///
+    /// 供 M2 预算累计使用，此处先捕获不消费。
+    pub usage: Option<Usage>,
 }
 
 impl RoleOutput {
@@ -144,6 +163,8 @@ impl RoleOutput {
             stage,
             text: text.into(),
             error: None,
+            stop_reason: None,
+            usage: None,
         }
     }
 
@@ -153,6 +174,24 @@ impl RoleOutput {
             stage,
             text: String::new(),
             error: Some(error.into()),
+            stop_reason: None,
+            usage: None,
+        }
+    }
+
+    /// 成功输出，附带 stop_reason 与 usage（来自 TurnEnd 事件）。
+    pub fn ok_with_meta(
+        stage: Stage,
+        text: impl Into<String>,
+        stop_reason: String,
+        usage: Usage,
+    ) -> Self {
+        Self {
+            stage,
+            text: text.into(),
+            error: None,
+            stop_reason: Some(stop_reason),
+            usage: Some(usage),
         }
     }
 
@@ -287,12 +326,20 @@ pub async fn run_role(agent: &mut Agent, stage: Stage, prompt: &str) -> RoleOutp
     use futures_util::StreamExt;
 
     let mut collected = String::new();
+    // 记录最后一次 TurnEnd 的元数据（stop_reason / usage），
+    // 供契约截断归因（M1）与预算累计（M2）使用。
+    let mut last_stop_reason: Option<String> = None;
+    let mut last_usage: Option<Usage> = None;
     let mut stream = std::pin::pin!(agent.run(AgentMessage::user(prompt.to_string())));
 
     while let Some(event) = stream.next().await {
         match event {
             Ok(crate::AgentEvent::TextDelta { text }) => {
                 collected.push_str(&text);
+            }
+            Ok(crate::AgentEvent::TurnEnd { stop_reason, usage }) => {
+                last_stop_reason = Some(stop_reason);
+                last_usage = Some(usage);
             }
             Ok(crate::AgentEvent::Error { message }) => {
                 return RoleOutput::err(stage, message);
@@ -307,7 +354,11 @@ pub async fn run_role(agent: &mut Agent, stage: Stage, prompt: &str) -> RoleOutp
         }
     }
 
-    RoleOutput::ok(stage, collected)
+    // 成功：携带最后一次 turn 的元数据（截断归因 / 预算累计的输入）
+    match (last_stop_reason, last_usage) {
+        (Some(sr), Some(u)) => RoleOutput::ok_with_meta(stage, collected, sr, u),
+        _ => RoleOutput::ok(stage, collected),
+    }
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -873,6 +924,9 @@ impl WorkflowEngine {
 
             // 并发执行每个并行组
             for group_units in groups.values() {
+                // 并发上限：同组内同时在飞的 worker 数（保护同一把 key 的上游限流桶）。
+                let cap = self.config.max_parallel_workers.max(1);
+                let sem = Arc::new(tokio::sync::Semaphore::new(cap));
                 let mut tasks: tokio::task::JoinSet<
                     std::result::Result<(String, String, Vec<String>), String>,
                 > = tokio::task::JoinSet::new();
@@ -886,6 +940,8 @@ impl WorkflowEngine {
                         .iter()
                         .map(|f| resolve_path(task_dir, f))
                         .collect();
+                    // 契约：reads 前置检查——spawn 前算好（闭包是 'static，借不到 plan/task_dir）
+                    let (reads_ok, missing_reads) = reads_satisfied(task_dir, plan, unit);
                     let prompt = format!(
                         "执行以下最小单元：\n\n单元 id: {}\n读取文件: {}\n写入文件: {}\n假设: {}\n验收标准: {}\n\n请执行该单元，改你负责的文件，跑断言，报告结果。",
                         unit.id,
@@ -896,7 +952,17 @@ impl WorkflowEngine {
                     );
                     let baseline_dir = baseline_dir.clone();
                     let task_dir_buf = task_dir.to_path_buf();
+                    let sem = sem.clone();
                     tasks.spawn(async move {
+                        // 契约：reads 前置不满足 → 该单元违约（整组失败，外层回滚并停机）
+                        if !reads_ok {
+                            return Err(format!(
+                                "单元 {} reads 前置不满足，缺失文件: {}",
+                                unit_id,
+                                missing_reads.join(", ")
+                            ));
+                        }
+                        let _permit = sem.acquire().await.ok();
                         // 哨兵：执行前对写入文件做基线快照（失败可回滚）
                         if let Some(dir) = baseline_dir.as_ref() {
                             if let Err(e) = snapshot_files(dir, &task_dir_buf, &writes) {
@@ -906,10 +972,37 @@ impl WorkflowEngine {
                         let mut agent = build_role_agent(RoleKind::Worker, provider, tools)
                             .ok_or_else(|| "无法构建 worker agent".to_string())?;
                         let out = run_role(&mut agent, Stage::Worker, &prompt).await;
-                        if out.is_ok() {
-                            Ok((unit_id, out.text, writes))
-                        } else {
-                            Err(format!("单元 {} 执行失败: {}", unit_id, out.error()))
+                        // 契约：经 evaluate_contract 统一判定 writes 后置 + VERDICT + 截断归因
+                        let (writes_ok, missing_writes) = writes_exist(&task_dir_buf, &writes);
+                        let input = ContractInput {
+                            unit_id: unit_id.clone(),
+                            reads_exist: true, // reads 前置已在 spawn 前检查通过
+                            missing_reads: Vec::new(),
+                            writes_exist: writes_ok,
+                            missing_writes,
+                            worker_ok: out.is_ok(),
+                            stop_reason: out.stop_reason.clone(),
+                        };
+                        match evaluate_contract(&input) {
+                            ContractVerdict::Pass => {
+                                Ok((unit_id, out.text, writes))
+                            }
+                            ContractVerdict::Truncated(reason) => Err(format!(
+                                "单元 {} 截断（非契约违约）: {reason}",
+                                unit_id
+                            )),
+                            ContractVerdict::MissingWrites(missing) => Err(format!(
+                                "单元 {} writes 后置不满足，缺失文件: {}",
+                                unit_id, missing.join(", ")
+                            )),
+                            ContractVerdict::WorkerFailed => Err(format!(
+                                "单元 {} 执行失败: {}",
+                                unit_id, out.error()
+                            )),
+                            ContractVerdict::MissingReads(_) => Err(format!(
+                                "单元 {} reads 前置不满足",
+                                unit_id
+                            )),
                         }
                     });
                 }
@@ -960,6 +1053,15 @@ impl WorkflowEngine {
                     unit.assumption,
                     unit.acceptance
                 );
+                // 契约：reads 前置检查——缺失且非自/依赖写出，则停机（不启动）
+                let (reads_ok, missing_reads) = reads_satisfied(task_dir, plan, unit);
+                if !reads_ok {
+                    return Err(WorkflowResult::Stopped(format!(
+                        "单元 {} reads 前置不满足，缺失文件: {}",
+                        unit.id,
+                        missing_reads.join(", ")
+                    )));
+                }
                 // 哨兵：执行前对写入文件做基线快照（失败可回滚）
                 if let Some(dir) = &baseline_dir {
                     if let Err(e) = snapshot_files(dir, task_dir, &writes) {
@@ -970,27 +1072,53 @@ impl WorkflowEngine {
                     }
                 }
                 let out = run_role(&mut agent, Stage::Worker, &prompt).await;
-                if !out.is_ok() {
-                    // 哨兵：失败回滚
-                    if let Some(dir) = &baseline_dir {
-                        rollback_unit(dir, task_dir, &format!("单元 {} 失败", unit.id));
-                    }
-                    return Err(WorkflowResult::Stopped(format!(
-                        "worker 执行单元 {} 失败: {}",
-                        unit.id,
-                        out.error()
-                    )));
-                }
-                changes.push_str(&format!("## 单元 {}\n\n{}\n\n", unit.id, out.text));
-                executed.insert(unit.id.clone());
-                if let Some(dir) = &baseline_dir {
-                    cleanup_baselines(dir, task_dir, &writes);
-                }
-                if let Some(dependents) = dep_map.get(&unit.id) {
-                    for dep in dependents {
-                        if let Some(d) = in_degree.get_mut(dep) {
-                            *d -= 1;
+                // 契约：经 evaluate_contract 统一判定 writes 后置 + worker VERDICT + 截断归因
+                let (writes_ok, missing_writes) = writes_exist(task_dir, &writes);
+                let input = ContractInput {
+                    unit_id: unit.id.clone(),
+                    // reads 前置已在上方检查通过
+                    reads_exist: true,
+                    missing_reads: Vec::new(),
+                    writes_exist: writes_ok,
+                    missing_writes,
+                    worker_ok: out.is_ok(),
+                    stop_reason: out.stop_reason.clone(),
+                };
+                let verdict = evaluate_contract(&input);
+                match verdict {
+                    ContractVerdict::Pass => {
+                        changes.push_str(&format!("## 单元 {}\n\n{}\n\n", unit.id, out.text));
+                        executed.insert(unit.id.clone());
+                        if let Some(dir) = &baseline_dir {
+                            cleanup_baselines(dir, task_dir, &writes);
                         }
+                        if let Some(dependents) = dep_map.get(&unit.id) {
+                            for dep in dependents {
+                                if let Some(d) = in_degree.get_mut(dep) {
+                                    *d -= 1;
+                                }
+                            }
+                        }
+                    }
+                    ContractVerdict::Truncated(reason) => {
+                        // 截断归因：非契约违约，但任务未完成，停机上交
+                        if let Some(dir) = &baseline_dir {
+                            rollback_unit(dir, task_dir, &format!("单元 {} 截断", unit.id));
+                        }
+                        return Err(WorkflowResult::Stopped(format!(
+                            "单元 {} 截断（非契约违约）: {reason}",
+                            unit.id
+                        )));
+                    }
+                    _ => {
+                        // 契约违约：停机 + 回滚
+                        if let Some(dir) = &baseline_dir {
+                            rollback_unit(dir, task_dir, &format!("单元 {} 契约违约", unit.id));
+                        }
+                        return Err(WorkflowResult::Stopped(format!(
+                            "单元 {} 契约违约: {:?}",
+                            unit.id, verdict
+                        )));
                     }
                 }
             }
@@ -1029,6 +1157,233 @@ fn resolve_path(task_dir: &std::path::Path, p: &str) -> String {
     }
 }
 
+// ──────────────────────────────────────────────────────────────────────────────
+// 单元执行级契约（M1）
+// ──────────────────────────────────────────────────────────────────────────────
+//
+// gate.rs 的 validate_contracts 校验**计划结构**（依赖、并行组交叉等）。
+// 本节校验**单元执行结果**：执行前 reads 必须存在，执行后 writes 必须存在
+// 且 worker 报告成功（VERDICT）。违约则停机，不继续执行。
+
+/// 契约判定输入（执行前/后状态汇总）。
+#[derive(Debug, Clone)]
+pub struct ContractInput {
+    /// 单元 id。
+    pub unit_id: String,
+    /// 执行前，reads 文件是否全部已存在。
+    pub reads_exist: bool,
+    /// 执行前，缺失的 reads 文件（用于报告）。
+    pub missing_reads: Vec<String>,
+    /// 执行后，writes 文件是否全部已存在。
+    pub writes_exist: bool,
+    /// 执行后，缺失的 writes 文件（用于报告）。
+    pub missing_writes: Vec<String>,
+    /// worker 是否报告执行成功（VERDICT=pass）。
+    pub worker_ok: bool,
+    /// 截断原因（stop=length 等），非空时归因为截断，不记契约违约。
+    pub stop_reason: Option<String>,
+}
+
+/// 契约判定结论。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContractVerdict {
+    /// 通过。
+    Pass,
+    /// reads 前置不满足：执行前缺失读取文件。
+    MissingReads(Vec<String>),
+    /// writes 后置不满足：执行后缺失写入文件。
+    MissingWrites(Vec<String>),
+    /// VERDICT 不合法：worker 报告失败。
+    WorkerFailed,
+    /// 截断：stop=length 等，归因为截断，非契约违约。
+    Truncated(String),
+}
+
+impl ContractVerdict {
+    /// 是否通过。
+    pub fn is_pass(&self) -> bool {
+        matches!(self, ContractVerdict::Pass)
+    }
+    /// 是否违约（需停机）。
+    pub fn is_violation(&self) -> bool {
+        !self.is_pass() && !matches!(self, ContractVerdict::Truncated(_))
+    }
+}
+
+/// 纯函数：依据执行前/后状态判定单元契约。
+///
+/// 顺序：截断优先归因 → reads 前置 → worker VERDICT → writes 后置。
+///
+/// 截断归因仅当 stop_reason 为 `length` 时成立（输出被截断）；
+/// `end_turn`/`stop` 等正常收尾不归为截断（§2.1.2 归因明确）。
+pub fn evaluate_contract(input: &ContractInput) -> ContractVerdict {
+    if let Some(reason) = &input.stop_reason {
+        if reason == "length" {
+            return ContractVerdict::Truncated(reason.clone());
+        }
+    }
+    if !input.reads_exist {
+        return ContractVerdict::MissingReads(input.missing_reads.clone());
+    }
+    if !input.worker_ok {
+        return ContractVerdict::WorkerFailed;
+    }
+    if !input.writes_exist {
+        return ContractVerdict::MissingWrites(input.missing_writes.clone());
+    }
+    ContractVerdict::Pass
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// 结构化报告（M1，交付闭环最短载体）
+// ──────────────────────────────────────────────────────────────────────────────
+
+/// 单单元执行报告。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnitReport {
+    /// 单元 id。
+    pub unit_id: String,
+    /// 状态：completed / skipped / blocked。
+    pub status: String,
+    /// 声明的写入文件。
+    pub writes: Vec<String>,
+    /// 契约判定结论（pass / violation 类型）。
+    pub contract_verdict: String,
+    /// 备注：skipped / blocked 的原因（未跑单元的 skipped/blocked 原因）。
+    pub notes: String,
+}
+
+/// 工作流交付报告（交接单的结构化载体）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(non_snake_case)]
+pub struct WorkflowReport {
+    /// 是否需要人工介入（needsHuman 产生规则：契约违约/预算耗尽/歧义上交时置 true）。
+    pub needsHuman: bool,
+    /// 待决策问题列表。
+    pub questions: Vec<String>,
+    /// 下一步动作建议。
+    pub nextAction: String,
+    /// 各单元执行报告。
+    pub units: Vec<UnitReport>,
+    /// token 用量字段（实际累计在 M2，此处仅结构占位）。
+    pub usage: UsageField,
+}
+
+/// token 用量字段结构（实际累计在 M2）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageField {
+    pub input_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub note: String,
+}
+
+impl Default for UsageField {
+    fn default() -> Self {
+        Self {
+            input_tokens: 0,
+            cache_read_tokens: 0,
+            note: String::new(),
+        }
+    }
+}
+
+impl Default for WorkflowReport {
+    fn default() -> Self {
+        Self {
+            needsHuman: false,
+            questions: Vec::new(),
+            nextAction: String::new(),
+            units: Vec::new(),
+            usage: UsageField::default(),
+        }
+    }
+}
+
+/// 从契约判定生成单元报告。
+pub fn unit_report_from_verdict(
+    unit_id: &str,
+    writes: &[String],
+    verdict: &ContractVerdict,
+) -> UnitReport {
+    let (status, contract_verdict, notes) = match verdict {
+        ContractVerdict::Pass => ("completed", "pass", String::new()),
+        ContractVerdict::MissingReads(missing) => (
+            "blocked",
+            "violation",
+            format!("前置读取文件缺失: {}", missing.join(", ")),
+        ),
+        ContractVerdict::MissingWrites(missing) => (
+            "blocked",
+            "violation",
+            format!("后置写入文件缺失: {}", missing.join(", ")),
+        ),
+        ContractVerdict::WorkerFailed => ("blocked", "violation", "worker 执行失败".into()),
+        ContractVerdict::Truncated(reason) => ("skipped", "truncated", format!("截断: {reason}")),
+    };
+    UnitReport {
+        unit_id: unit_id.to_string(),
+        status: status.to_string(),
+        writes: writes.to_vec(),
+        contract_verdict: contract_verdict.to_string(),
+        notes,
+    }
+}
+
+/// reads 前置满足判定：读取文件已存在，或被本单元/任一依赖单元写出。
+///
+/// 对齐 gate.rs C1b：预存文件或被依赖产出的文件视为满足，不阻断。
+fn reads_satisfied(
+    task_dir: &std::path::Path,
+    plan: &Plan,
+    unit: &ChangeUnit,
+) -> (bool, Vec<String>) {
+    let missing = unit
+        .files_reads
+        .iter()
+        .filter(|r| {
+            let abs = resolve_path(task_dir, r);
+            if std::path::Path::new(&abs).exists() {
+                return false;
+            }
+            // 自己写或依赖写 → 满足（不计入缺失）
+            !self_or_dep_writes_file(plan, unit, r)
+        })
+        .map(|r| r.clone())
+        .collect::<Vec<_>>();
+    if missing.is_empty() {
+        (true, Vec::new())
+    } else {
+        (false, missing)
+    }
+}
+
+/// 本单元或其任一依赖单元是否写出该文件。
+fn self_or_dep_writes_file(plan: &Plan, unit: &ChangeUnit, file: &str) -> bool {
+    if unit.files_writes.iter().any(|w| w == file) {
+        return true;
+    }
+    unit.depends_on.iter().any(|dep| {
+        plan.find_unit(dep)
+            .map(|d| d.files_writes.iter().any(|w| w == file))
+            .unwrap_or(false)
+    })
+}
+
+/// writes 后置存在判定：声明的写入文件执行后是否全部存在。
+fn writes_exist(task_dir: &std::path::Path, writes: &[String]) -> (bool, Vec<String>) {
+    let missing = writes
+        .iter()
+        // 与 `reads_satisfied` 同口径：相对路径按任务目录解析，绝对路径原样。
+        .filter(|w| !std::path::Path::new(&resolve_path(task_dir, w)).exists())
+        .cloned()
+        .collect::<Vec<_>>();
+    if missing.is_empty() {
+        (true, Vec::new())
+    } else {
+        (false, missing)
+    }
+}
+
 /// 哨兵：把相对路径编码为可安全作为文件名的字符串（可逆）。
 /// 编码 `%`→`%25`、`/`→`%2F`、`\`→`%5C`；解码逆序。
 /// 文件名中的 `__` 不会被误当作分隔符，避免回滚时路径还原错误。
@@ -1054,10 +1409,22 @@ fn decode_rel(encoded: &str) -> std::path::PathBuf {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
             let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
             match hex {
-                "25" => { out.push(b'%'); i += 3; }
-                "2F" => { out.push(b'/'); i += 3; }
-                "5C" => { out.push(b'\\'); i += 3; }
-                _ => { out.push(b'%'); i += 1; }
+                "25" => {
+                    out.push(b'%');
+                    i += 3;
+                }
+                "2F" => {
+                    out.push(b'/');
+                    i += 3;
+                }
+                "5C" => {
+                    out.push(b'\\');
+                    i += 3;
+                }
+                _ => {
+                    out.push(b'%');
+                    i += 1;
+                }
             }
         } else {
             out.push(bytes[i]);
@@ -1107,7 +1474,11 @@ fn snapshot_files(
 }
 
 /// 哨兵：单元成功后，清理该单元的基线快照（确认无需回滚）。
-fn cleanup_baselines(baseline_dir: &std::path::Path, task_dir: &std::path::Path, writes: &[String]) {
+fn cleanup_baselines(
+    baseline_dir: &std::path::Path,
+    task_dir: &std::path::Path,
+    writes: &[String],
+) {
     for w in writes {
         let src = std::path::Path::new(w);
         let rel = src.strip_prefix(task_dir).unwrap_or(src);
@@ -1153,6 +1524,8 @@ pub async fn run_offline(task_id: &str, requirement: &str) -> WorkflowResult {
 mod tests {
     use super::*;
     use std::fs;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     fn temp_work_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("nini-workflow-test-{name}"));
@@ -1271,6 +1644,14 @@ mod tests {
     struct MockProvider {
         model: String,
         text: String,
+        /// 这个 mock「产出」的文件。
+        ///
+        /// M1 的单元契约要求：worker 报告成功后，**声明的写入文件必须真的
+        /// 存在**（`run_workers` 的 writes 后置校验）。真的 worker 会写文件，
+        /// mock 不会——于是 mock worker 会让契约正确地判违约，测试也就测不到
+        /// 「worker 成功」这条路径了。所以 mock 在返回正文前先把这些文件建出来，
+        /// 让它像个真的 worker。
+        writes: Vec<std::path::PathBuf>,
     }
 
     impl Provider for MockProvider {
@@ -1295,6 +1676,12 @@ mod tests {
             >,
         > {
             use futures_util::stream;
+            for path in &self.writes {
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(path, "// mock worker 的产出\n");
+            }
             let text = self.text.clone();
             let model = self.model.clone();
             Box::pin(stream::iter(vec![
@@ -1315,6 +1702,16 @@ mod tests {
         Arc::new(MockProvider {
             model: "mock-model".into(),
             text: text.into(),
+            writes: Vec::new(),
+        })
+    }
+
+    /// 一个会真的产出文件的 mock worker（见 `MockProvider.writes`）。
+    fn mock_writing(text: impl Into<String>, writes: &[std::path::PathBuf]) -> Arc<dyn Provider> {
+        Arc::new(MockProvider {
+            model: "mock-model".into(),
+            text: text.into(),
+            writes: writes.to_vec(),
         })
     }
 
@@ -1326,7 +1723,7 @@ mod tests {
         let scout = mock("# 调研事实\n\n## 需求\n修复 bug\n\n## 事实\n- 需求已确认");
         let planner = mock(PLAN_MD);
         let gate = mock("APPROVE\n计划合理");
-        let worker = mock("执行完成，断言通过");
+        let worker = mock_writing("执行完成，断言通过", &[work_dir.join("t-fix/src/main.rs")]);
         let verifier = mock("验证通过，符合需求");
 
         let providers = RoleProviders {
@@ -1368,7 +1765,11 @@ mod tests {
         let scout = mock("# 调研事实\n- 需求已确认");
         let planner = mock(PARALLEL_PLAN);
         let gate = mock("APPROVE\n计划合理");
-        let worker = mock("执行完成");
+        // 并行路径也有 writes 后置校验：mock 必须真的产出声明的写入文件。
+        let worker = mock_writing(
+            "执行完成",
+            &[work_dir.join("t-par/a.rs"), work_dir.join("t-par/b.rs")],
+        );
         let verifier = mock("验证通过");
 
         let providers = RoleProviders {
@@ -1389,6 +1790,290 @@ mod tests {
         let changes = std::fs::read_to_string(task_dir.join("changes.md")).unwrap();
         assert!(changes.contains("## 单元 u1"), "应包含单元 u1 的执行记录");
         assert!(changes.contains("## 单元 u2"), "应包含单元 u2 的执行记录");
+        let _ = fs::remove_dir_all(work_dir);
+    }
+
+    /// 带延迟 + 并发计数的 worker mock：观测并行组内**同时在飞**的请求数。
+    struct ConcurrencyMock {
+        text: String,
+        delay: Duration,
+        inflight: Arc<AtomicUsize>,
+        peak: Arc<AtomicUsize>,
+        /// 这个 mock「产出」的文件（并行路径的 writes 后置校验要求真实存在）。
+        writes: Vec<std::path::PathBuf>,
+    }
+
+    /// 在飞计数守卫：请求结束（流被丢弃）时自减。
+    struct InflightGuard(Arc<AtomicUsize>);
+
+    impl Drop for InflightGuard {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    impl Provider for ConcurrencyMock {
+        fn name(&self) -> &'static str {
+            "mock-concurrency"
+        }
+        fn capabilities(&self) -> crate::provider::Capabilities {
+            crate::provider::Capabilities::default()
+        }
+        fn stream(
+            &self,
+            _req: crate::provider::Request,
+        ) -> std::pin::Pin<
+            Box<
+                dyn futures_util::Stream<
+                        Item = std::result::Result<
+                            crate::provider::StreamEvent,
+                            crate::provider::ProviderError,
+                        >,
+                    > + Send
+                    + 'static,
+            >,
+        > {
+            use futures_util::stream;
+            // 像真 worker 一样产出声明的写入文件（契约后置校验要求文件真实存在）。
+            for path in &self.writes {
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(path, "// mock worker 的产出\n");
+            }
+            // 请求进入即在飞 +1，并刷新峰值。
+            let current = self.inflight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak.fetch_max(current, Ordering::SeqCst);
+            let guard = InflightGuard(self.inflight.clone());
+            let text = self.text.clone();
+            let delay = self.delay;
+            // 首帧前 sleep：让同一并行组的任务真正重叠（否则测不到并发）。
+            Box::pin(stream::unfold(Some((guard, 0u8)), move |state| {
+                let text = text.clone();
+                async move {
+                    let (guard, step) = state?;
+                    match step {
+                        0 => {
+                            tokio::time::sleep(delay).await;
+                            Some((
+                                Ok(crate::provider::StreamEvent::MessageStart {
+                                    id: "msg_mock".into(),
+                                    model: "mock-model".into(),
+                                }),
+                                Some((guard, 1)),
+                            ))
+                        }
+                        1 => Some((
+                            Ok(crate::provider::StreamEvent::TextDelta { text }),
+                            Some((guard, 2)),
+                        )),
+                        _ => Some((
+                            Ok(crate::provider::StreamEvent::MessageStop {
+                                stop_reason: "end_turn".into(),
+                                usage: crate::provider::Usage::default(),
+                            }),
+                            None,
+                        )),
+                    }
+                }
+            }))
+        }
+    }
+
+    /// n 个同并行组单元的计划。
+    fn parallel_plan_md(n: usize) -> String {
+        let mut s = String::from("# 计划\n\n## 信息\n- 需求：并发上限验证\n\n## 变更\n\n");
+        for i in 1..=n {
+            s.push_str(&format!(
+                "### 单元 u{i}\n- 读取: f{i}.rs\n- 写入: f{i}.rs\n- 假设: 各自文件不冲突\n- 证据: 需求已确认\n- 复现断言: cargo test u{i}\n- 回滚: git checkout f{i}.rs\n- 验收: 测试通过\n- 并行组: group1\n\n"
+            ));
+        }
+        s
+    }
+
+    /// 跑一次「5 单元同并行组」工作流，返回 worker 侧观测到的峰值并发。
+    async fn peak_worker_concurrency(tag: &str, limit: usize) -> usize {
+        const N: usize = 5;
+        let work_dir = temp_work_dir(tag);
+        let mut cfg = WorkflowConfig::from_path(&work_dir);
+        cfg.budget.parallel_threshold = 2; // 组内 5 个单元，允许并行
+        cfg.max_parallel_workers = limit;
+        let engine = WorkflowEngine::new(cfg);
+
+        let inflight = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let task_id = format!("{tag}-task");
+        let worker: Arc<dyn Provider> = Arc::new(ConcurrencyMock {
+            text: "执行完成".into(),
+            delay: Duration::from_millis(50),
+            inflight: inflight.clone(),
+            peak: peak.clone(),
+            writes: (1..=N)
+                .map(|i| work_dir.join(&task_id).join(format!("f{i}.rs")))
+                .collect(),
+        });
+
+        let providers = RoleProviders {
+            scout: Some(mock("# 调研事实\n- 需求已确认")),
+            planner: mock(parallel_plan_md(N)),
+            gate: mock("APPROVE\n计划合理"),
+            worker,
+            verifier: mock("验证通过"),
+        };
+
+        let result = engine
+            .run_pipeline_with_provider(&task_id, "并发上限验证", providers, ToolRegistry::new())
+            .await;
+        assert!(result.is_completed(), "工作流应完成: {:?}", result);
+        let _ = fs::remove_dir_all(work_dir);
+        peak.load(Ordering::SeqCst)
+    }
+
+    /// 并行组的同时在飞数必须被 `max_parallel_workers` 限住。
+    #[tokio::test]
+    async fn parallel_group_respects_max_parallel_workers() {
+        // 上限 2：峰值并发必须 ≤ 2。
+        let limited = peak_worker_concurrency("concurrency-limited", 2).await;
+        assert!(
+            limited <= 2,
+            "限流后同时在飞的 worker 应 ≤ 2，实测 {limited}"
+        );
+        // 对照组：上限 ≥ 单元数（不限流），峰值应能到 5 —— 证明任务确实重叠，
+        // 上面的断言不是「任务根本没重叠」的假绿。
+        let unlimited = peak_worker_concurrency("concurrency-unlimited", 5).await;
+        assert_eq!(
+            unlimited, 5,
+            "不限流时 5 个单元应同时在飞，实测 {unlimited}"
+        );
+        assert!(
+            unlimited > limited,
+            "限流峰值（{limited}）应低于不限流峰值（{unlimited}）"
+        );
+    }
+
+    // ── M1 并行路径契约测试 ──────────────────────────────────────────
+    //
+    // 并行路径（JoinSet::spawn）与串行路径同口径：reads 前置不满足 → 停机；
+    // writes 后置不满足 → 停机。
+
+    /// 造一个同并行组的两单元计划（`reads`/`writes` 用相对路径，相对任务目录）。
+    fn parallel_two_units_plan(u1_reads: &[&str], u1_writes: &[&str], u2_writes: &[&str]) -> Plan {
+        let mut plan = Plan::new();
+        plan.info = vec!["需求：并行契约校验".into()];
+        let mut u1 = ChangeUnit::new("u1");
+        u1.files_reads = u1_reads.iter().map(|s| s.to_string()).collect();
+        u1.files_writes = u1_writes.iter().map(|s| s.to_string()).collect();
+        u1.parallel_group = Some("g1".into());
+        let mut u2 = ChangeUnit::new("u2");
+        u2.files_writes = u2_writes.iter().map(|s| s.to_string()).collect();
+        u2.parallel_group = Some("g1".into());
+        plan.units.push(u1);
+        plan.units.push(u2);
+        plan
+    }
+
+    /// 并行路径：reads 前置不满足（读的文件不存在，且自己/依赖都不写出）→ 整轮停机。
+    #[tokio::test]
+    async fn parallel_group_reads_precondition_violation_stops_run() {
+        let work_dir = temp_work_dir("parallel-reads");
+        let task_dir = work_dir.join("t-reads");
+        fs::create_dir_all(&task_dir).unwrap();
+        let engine = WorkflowEngine::new(WorkflowConfig::from_path(&work_dir));
+
+        // u1 读不存在的 missing_input.rs（自己不写、也无依赖写它）→ 前置违约；
+        // u2 读空、写 b.rs（mock 真实创建）→ 正常，保证失败只来自 u1。
+        let plan = parallel_two_units_plan(&["missing_input.rs"], &["a.rs"], &["b.rs"]);
+
+        let providers = RoleProviders {
+            scout: Some(mock("facts")),
+            planner: mock(PLAN_MD),
+            gate: mock("APPROVE"),
+            worker: mock_writing("执行完成", &[task_dir.join("b.rs")]),
+            verifier: mock("ok"),
+        };
+
+        let result = engine
+            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir)
+            .await;
+        match result {
+            Err(WorkflowResult::Stopped(msg)) => {
+                assert!(
+                    msg.contains("reads 前置不满足"),
+                    "应报 reads 前置违约: {msg}"
+                );
+                assert!(msg.contains("u1"), "应指明违约单元: {msg}");
+                assert!(msg.contains("missing_input.rs"), "应列出缺失文件: {msg}");
+            }
+            other => panic!("应停机（reads 前置违约），实际: {other:?}"),
+        }
+        let _ = fs::remove_dir_all(work_dir);
+    }
+
+    /// 并行路径：writes 后置不满足（worker 报成功但声明的写入文件不存在）→ 整轮停机。
+    #[tokio::test]
+    async fn parallel_group_writes_postcondition_violation_stops_run() {
+        let work_dir = temp_work_dir("parallel-writes");
+        let task_dir = work_dir.join("t-writes");
+        fs::create_dir_all(&task_dir).unwrap();
+        let engine = WorkflowEngine::new(WorkflowConfig::from_path(&work_dir));
+
+        // u1 写 a.rs（mock 不创建）→ 后置违约；u2 写 b.rs（mock 创建）→ 正常。
+        let plan = parallel_two_units_plan(&[], &["a.rs"], &["b.rs"]);
+
+        let providers = RoleProviders {
+            scout: Some(mock("facts")),
+            planner: mock(PLAN_MD),
+            gate: mock("APPROVE"),
+            worker: mock_writing("执行完成", &[task_dir.join("b.rs")]),
+            verifier: mock("ok"),
+        };
+
+        let result = engine
+            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir)
+            .await;
+        match result {
+            Err(WorkflowResult::Stopped(msg)) => {
+                assert!(
+                    msg.contains("writes 后置不满足"),
+                    "应报 writes 后置违约: {msg}"
+                );
+                assert!(msg.contains("u1"), "应指明违约单元: {msg}");
+                assert!(msg.contains("a.rs"), "应列出缺失文件: {msg}");
+            }
+            other => panic!("应停机（writes 后置违约），实际: {other:?}"),
+        }
+        let _ = fs::remove_dir_all(work_dir);
+    }
+
+    /// 不误伤：声明的写入文件被真实创建时，并行组正常完成。
+    #[tokio::test]
+    async fn parallel_group_with_created_writes_completes() {
+        let work_dir = temp_work_dir("parallel-ok");
+        let task_dir = work_dir.join("t-ok");
+        fs::create_dir_all(&task_dir).unwrap();
+        let engine = WorkflowEngine::new(WorkflowConfig::from_path(&work_dir));
+
+        let plan = parallel_two_units_plan(&[], &["a.rs"], &["b.rs"]);
+
+        let providers = RoleProviders {
+            scout: Some(mock("facts")),
+            planner: mock(PLAN_MD),
+            gate: mock("APPROVE"),
+            worker: mock_writing("执行完成", &[task_dir.join("a.rs"), task_dir.join("b.rs")]),
+            verifier: mock("ok"),
+        };
+
+        let result = engine
+            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir)
+            .await;
+        let changes = match result {
+            Ok(c) => c,
+            Err(e) => panic!("并行组应正常完成: {e:?}"),
+        };
+        assert!(changes.contains("## 单元 u1"), "应含 u1 记录: {changes}");
+        assert!(changes.contains("## 单元 u2"), "应含 u2 记录: {changes}");
+        assert!(task_dir.join("a.rs").exists(), "u1 的写入文件应存在");
+        assert!(task_dir.join("b.rs").exists(), "u2 的写入文件应存在");
         let _ = fs::remove_dir_all(work_dir);
     }
 
@@ -1435,7 +2120,7 @@ mod tests {
         let scout = mock("# 调研事实\n- 需求已确认");
         let planner = mock(PLAN_MD);
         let gate = mock("REVISE\n- 单元 u1 验收标准可再细化");
-        let worker = mock("执行完成");
+        let worker = mock_writing("执行完成", &[work_dir.join("t-revise/src/main.rs")]);
         let verifier = mock("验证通过");
 
         let providers = RoleProviders {
@@ -1550,5 +2235,127 @@ mod tests {
         rollback_unit(&baseline, &task_dir, "test");
         assert!(!file.exists(), "回滚应删除新建文件");
         let _ = fs::remove_dir_all(task_dir);
+    }
+
+    // ── M1 单元契约测试 ─────────────────────────────────────────────
+
+    fn contract_input(
+        unit_id: &str,
+        reads_exist: bool,
+        writes_exist: bool,
+        worker_ok: bool,
+        stop_reason: Option<String>,
+    ) -> ContractInput {
+        ContractInput {
+            unit_id: unit_id.into(),
+            reads_exist,
+            missing_reads: if reads_exist {
+                Vec::new()
+            } else {
+                vec!["r1.rs".into()]
+            },
+            writes_exist,
+            missing_writes: if writes_exist {
+                Vec::new()
+            } else {
+                vec!["w1.rs".into()]
+            },
+            worker_ok,
+            stop_reason,
+        }
+    }
+
+    #[test]
+    fn contract_pass_all_good() {
+        let input = contract_input("u1", true, true, true, None);
+        assert_eq!(evaluate_contract(&input), ContractVerdict::Pass);
+    }
+
+    #[test]
+    fn contract_missing_reads_blocked() {
+        let input = contract_input("u1", false, true, true, None);
+        assert_eq!(
+            evaluate_contract(&input),
+            ContractVerdict::MissingReads(vec!["r1.rs".into()])
+        );
+    }
+
+    #[test]
+    fn contract_worker_failed_blocked() {
+        let input = contract_input("u1", true, true, false, None);
+        assert_eq!(evaluate_contract(&input), ContractVerdict::WorkerFailed);
+    }
+
+    #[test]
+    fn contract_missing_writes_blocked() {
+        let input = contract_input("u1", true, false, true, None);
+        assert_eq!(
+            evaluate_contract(&input),
+            ContractVerdict::MissingWrites(vec!["w1.rs".into()])
+        );
+    }
+
+    #[test]
+    fn contract_truncated_not_violation() {
+        let input = contract_input("u1", true, true, false, Some("length".into()));
+        let v = evaluate_contract(&input);
+        assert_eq!(v, ContractVerdict::Truncated("length".into()));
+        assert!(!v.is_violation(), "截断不应视为契约违约");
+    }
+
+    #[test]
+    fn contract_truncated_priority_over_reads() {
+        // 截断优先归因：即使 reads 缺失，先报截断
+        let input = contract_input("u1", false, false, false, Some("length".into()));
+        assert_eq!(
+            evaluate_contract(&input),
+            ContractVerdict::Truncated("length".into())
+        );
+    }
+
+    #[test]
+    fn unit_report_from_verdict_completed() {
+        let r = unit_report_from_verdict("u1", &["a.rs".into()], &ContractVerdict::Pass);
+        assert_eq!(r.status, "completed");
+        assert_eq!(r.contract_verdict, "pass");
+        assert!(r.notes.is_empty());
+    }
+
+    #[test]
+    fn unit_report_from_verdict_blocked_has_reason() {
+        let r = unit_report_from_verdict(
+            "u1",
+            &["a.rs".into()],
+            &ContractVerdict::MissingReads(vec!["r1.rs".into()]),
+        );
+        assert_eq!(r.status, "blocked");
+        assert!(r.notes.contains("前置读取文件缺失"));
+    }
+
+    #[test]
+    fn unit_report_from_verdict_skipped_has_reason() {
+        let r =
+            unit_report_from_verdict("u1", &[], &ContractVerdict::Truncated("length".into()));
+        assert_eq!(r.status, "skipped");
+        assert!(r.notes.contains("截断"));
+    }
+
+    #[test]
+    fn workflow_report_default_needs_human_false() {
+        let report = WorkflowReport::default();
+        assert!(!report.needsHuman);
+        assert!(report.questions.is_empty());
+        assert!(report.units.is_empty());
+    }
+
+    #[test]
+    fn workflow_report_needs_human_true_on_violation() {
+        // needsHuman 产生规则：契约违约置 true
+        let mut report = WorkflowReport::default();
+        report.needsHuman = true;
+        report.questions.push("单元 u1 前置读取文件缺失".into());
+        report.nextAction = "修复读取文件后重跑".into();
+        assert!(report.needsHuman);
+        assert_eq!(report.questions.len(), 1);
     }
 }

@@ -238,22 +238,49 @@ fn build_thin_shell(
     entry: &ProviderEntry,
     base_url: String,
     api_key_override: Option<&str>,
+    fallback_keys: &[String],
+    fallback_base_urls: &[String],
 ) -> Result<Arc<dyn Provider>> {
     let api_key = resolve_api_key(api_key_override, entry.api_key_env, entry.id)?;
     match entry.api {
-        API_OPENAI_COMPLETIONS => {
-            let compat = nini_ai::openai_compat::detect_compat(entry.id, &base_url);
-            Ok(Arc::new(
-                nini_ai::openai_compat::OpenAiCompatProvider::new(base_url, api_key)
-                    .with_compat(compat),
-            ))
-        }
-        API_ANTHROPIC_MESSAGES => Ok(Arc::new(
-            nini_ai::anthropic::AnthropicProvider::new(api_key).with_base_url(base_url),
+        API_OPENAI_COMPLETIONS => Ok(with_fallback_keys(
+            &api_key,
+            Some(base_url.as_str()),
+            fallback_keys,
+            fallback_base_urls,
+            |key, base| {
+                let base = base.unwrap_or(base_url.as_str());
+                let compat = nini_ai::openai_compat::detect_compat(entry.id, base);
+                Arc::new(
+                    nini_ai::openai_compat::OpenAiCompatProvider::new(base, key)
+                        .with_compat(compat),
+                )
+            },
         )),
-        API_OPENAI_RESPONSES => Ok(Arc::new(
-            nini_ai::openai_responses::OpenAiResponsesProvider::new(api_key)
-                .with_base_url(base_url),
+        API_ANTHROPIC_MESSAGES => Ok(with_fallback_keys(
+            &api_key,
+            Some(base_url.as_str()),
+            fallback_keys,
+            fallback_base_urls,
+            |key, base| -> Arc<dyn Provider> {
+                let base = base.unwrap_or(base_url.as_str());
+                Arc::new(
+                    nini_ai::anthropic::AnthropicProvider::new(key).with_base_url(base.to_string()),
+                )
+            },
+        )),
+        API_OPENAI_RESPONSES => Ok(with_fallback_keys(
+            &api_key,
+            Some(base_url.as_str()),
+            fallback_keys,
+            fallback_base_urls,
+            |key, base| -> Arc<dyn Provider> {
+                let base = base.unwrap_or(base_url.as_str());
+                Arc::new(
+                    nini_ai::openai_responses::OpenAiResponsesProvider::new(key)
+                        .with_base_url(base.to_string()),
+                )
+            },
         )),
         other => anyhow::bail!("No API provider registered for api: {other}"),
     }
@@ -999,10 +1026,16 @@ pub fn models_json_warnings(models: &ModelsJson) -> Vec<String> {
 /// here (`headers`, `authHeader`, `compat`, and the per-model `headers`
 /// / `baseUrl`), because this is the one place where the file's entry
 /// and the provider object meet.
+///
+/// `fallback_keys` / `fallback_base_urls` are the `--fallback-keys`
+/// chain: one provider per key, the file's entry (headers, compat,
+/// overrides) unchanged, only the credential and the base URL differ.
 fn build_models_json_provider(
     id: &str,
     config: &ProviderConfig,
     api_key_override: Option<&str>,
+    fallback_keys: &[String],
+    fallback_base_urls: &[String],
 ) -> Result<Arc<dyn Provider>> {
     let resolved = resolve_models_json_provider(id, config, api_key_override)?;
     match resolved.api.as_str() {
@@ -1015,45 +1048,77 @@ fn build_models_json_provider(
             // provider 级（`mergeCompat(providerConfig.compat,
             // definition.compat)`，`provider-composer.js:75`），所以这里
             // 先把两处合成一个，再交给 `compat_for`。
-            let compat = compat_for(
-                id,
-                &resolved.base_url,
-                merge_compat(config.compat.as_ref(), resolved.model_compat.as_ref()).as_ref(),
-            );
-            // `nini_ai::openai_compat::OpenAiCompatProvider` 只是
-            // `OpenAiProvider` 的一层壳（`openai_compat.rs:10-21`），而三个
-            // 覆盖 builder（`with_headers` / `with_auth_header` /
-            // `with_model_overrides`）长在内层那个上，所以这里直接用内层。
-            let mut provider = nini_ai::openai::OpenAiProvider::new(resolved.api_key)
-                .with_base_url(resolved.base_url)
-                .with_compat(compat)
-                .with_headers(resolved.headers)
-                .with_model_overrides(resolved.model_overrides);
-            if let Some(name) = resolved.auth_header {
-                provider = provider.with_auth_header(name);
-            }
-            Ok(Arc::new(provider))
+            let merged = merge_compat(config.compat.as_ref(), resolved.model_compat.as_ref());
+            // 一把 key 一个 provider：文件里的这套配置（headers /
+            // compat / overrides / authHeader）原样带着，只是换了凭据和
+            // base URL。`compat` 按各自的 base URL 重新推导——它判定的
+            // 就是「provider 名 + base URL」。
+            let build_one = |key: &str, base: Option<&str>| -> Arc<dyn Provider> {
+                let base = base.unwrap_or(resolved.base_url.as_str());
+                let compat = compat_for(id, base, merged.as_ref());
+                // `nini_ai::openai_compat::OpenAiCompatProvider` 只是
+                // `OpenAiProvider` 的一层壳（`openai_compat.rs:10-21`），而三个
+                // 覆盖 builder（`with_headers` / `with_auth_header` /
+                // `with_model_overrides`）长在内层那个上，所以这里直接用内层。
+                let mut provider = nini_ai::openai::OpenAiProvider::new(key)
+                    .with_base_url(base.to_string())
+                    .with_compat(compat)
+                    .with_headers(resolved.headers.clone())
+                    .with_model_overrides(resolved.model_overrides.clone());
+                if let Some(name) = resolved.auth_header {
+                    provider = provider.with_auth_header(name);
+                }
+                Arc::new(provider)
+            };
+            Ok(with_fallback_keys(
+                &resolved.api_key,
+                Some(resolved.base_url.as_str()),
+                fallback_keys,
+                fallback_base_urls,
+                build_one,
+            ))
         }
         "anthropic-messages" => {
-            let mut provider = nini_ai::anthropic::AnthropicProvider::new(resolved.api_key)
-                .with_base_url(resolved.base_url)
-                .with_headers(resolved.headers)
-                .with_model_overrides(resolved.model_overrides);
-            if let Some(name) = resolved.auth_header {
-                provider = provider.with_auth_header(name);
-            }
-            Ok(Arc::new(provider))
+            // 一把 key 一个 provider：文件里的这套配置（headers /
+            // authHeader / overrides）原样带着，只是换了凭据和 base URL。
+            let build_one = |key: &str, base: Option<&str>| -> Arc<dyn Provider> {
+                let mut provider = nini_ai::anthropic::AnthropicProvider::new(key)
+                    .with_base_url(base.unwrap_or(resolved.base_url.as_str()).to_string())
+                    .with_headers(resolved.headers.clone())
+                    .with_model_overrides(resolved.model_overrides.clone());
+                if let Some(name) = resolved.auth_header {
+                    provider = provider.with_auth_header(name);
+                }
+                Arc::new(provider)
+            };
+            Ok(with_fallback_keys(
+                &resolved.api_key,
+                Some(resolved.base_url.as_str()),
+                fallback_keys,
+                fallback_base_urls,
+                build_one,
+            ))
         }
         "openai-responses" => {
-            let mut provider =
-                nini_ai::openai_responses::OpenAiResponsesProvider::new(resolved.api_key)
-                    .with_base_url(resolved.base_url)
-                    .with_headers(resolved.headers)
-                    .with_model_overrides(resolved.model_overrides);
-            if let Some(name) = resolved.auth_header {
-                provider = provider.with_auth_header(name);
-            }
-            Ok(Arc::new(provider))
+            // 一把 key 一个 provider：文件里的这套配置（headers /
+            // authHeader / overrides）原样带着，只是换了凭据和 base URL。
+            let build_one = |key: &str, base: Option<&str>| -> Arc<dyn Provider> {
+                let mut provider = nini_ai::openai_responses::OpenAiResponsesProvider::new(key)
+                    .with_base_url(base.unwrap_or(resolved.base_url.as_str()).to_string())
+                    .with_headers(resolved.headers.clone())
+                    .with_model_overrides(resolved.model_overrides.clone());
+                if let Some(name) = resolved.auth_header {
+                    provider = provider.with_auth_header(name);
+                }
+                Arc::new(provider)
+            };
+            Ok(with_fallback_keys(
+                &resolved.api_key,
+                Some(resolved.base_url.as_str()),
+                fallback_keys,
+                fallback_base_urls,
+                build_one,
+            ))
         }
         other => Err(ModelsJsonProviderError {
             cause: None,
@@ -1107,9 +1172,10 @@ fn resolve_api_key(explicit: Option<&str>, env_var: &str, provider: &str) -> Res
 /// etc.) and respects `*_BASE_URL` for gateway compatibility.
 ///
 /// If `fallback_keys` is non-empty AND the primary provider supports
-/// key rotation (currently only `anthropic`), wrap the primary + each
-/// fallback key in a `FallbackProvider`. Empty/duplicate fallback keys
-/// are skipped.
+/// key rotation (`anthropic`, the built-in `openai` / `openai-compat`,
+/// the thin shells, and every `openai-completions` provider the user's
+/// `models.json` declares), wrap the primary + each fallback key in a
+/// `FallbackProvider`. Empty/duplicate fallback keys are skipped.
 ///
 /// v0.9.0: `api_key_override` is the `--api-key` flag. It used to be
 /// dropped on the floor in `main.rs` (`api_key: _`), so the flag's help
@@ -1153,7 +1219,13 @@ pub fn build_provider(
     // reaches them.
     if let Some(models) = user_models {
         if let Some(config) = models.providers.get(provider) {
-            return build_models_json_provider(provider, config, api_key_override);
+            return build_models_json_provider(
+                provider,
+                config,
+                api_key_override,
+                fallback_keys,
+                fallback_base_urls,
+            );
         }
     }
     // R5: Pi 的 28 个「薄壳」provider —— 方言 nini 已经实现，缺的只是
@@ -1176,7 +1248,13 @@ pub fn build_provider(
                 std::process::exit(2);
             }
         };
-        return build_thin_shell(entry, base_url, api_key_override);
+        return build_thin_shell(
+            entry,
+            base_url,
+            api_key_override,
+            fallback_keys,
+            fallback_base_urls,
+        );
     }
     match provider {
         "fixture" => Ok(Arc::new(ProgrammedProvider::from_turns(turns))),
@@ -1195,37 +1273,77 @@ pub fn build_provider(
         // `OPENAI_API_KEY_BASE_URL`. Inline the read instead.
         "openai" => {
             let key = resolve_api_key(api_key_override, "OPENAI_API_KEY", "openai")?;
-            let provider = match std::env::var("OPENAI_BASE_URL").ok() {
-                Some(base) => nini_ai::openai::OpenAiProvider::new(key).with_base_url(base),
-                None => nini_ai::openai::OpenAiProvider::new(key),
-            };
-            Ok(Arc::new(provider))
+            let base = std::env::var("OPENAI_BASE_URL").ok();
+            Ok(with_fallback_keys(
+                &key,
+                base.as_deref(),
+                fallback_keys,
+                fallback_base_urls,
+                |k, b| -> Arc<dyn Provider> {
+                    Arc::new(match b {
+                        Some(base) => nini_ai::openai::OpenAiProvider::new(k).with_base_url(base),
+                        None => nini_ai::openai::OpenAiProvider::new(k),
+                    })
+                },
+            ))
         }
         "openai-responses" => {
             let key = resolve_api_key(api_key_override, "OPENAI_API_KEY", "openai-responses")?;
-            Ok(Arc::new(
-                nini_ai::openai_responses::OpenAiResponsesProvider::new(key),
+            // 一把 key 一个 provider：这个 built-in 没有自己的 `*_BASE_URL`
+            // （`BUILTINS` 里它的 `base_env` 是 `None`），所以**主** provider
+            // 走它自带的默认地址；但 `--fallback-base-urls` 明确给了地址的
+            // 那把回退 key 仍然用那个地址（与 built-in `openai` 的口径一致：
+            // 给了 base 就用给的）。
+            Ok(with_fallback_keys(
+                &key,
+                None,
+                fallback_keys,
+                fallback_base_urls,
+                |k, base| -> Arc<dyn Provider> {
+                    let provider = nini_ai::openai_responses::OpenAiResponsesProvider::new(k);
+                    Arc::new(match base {
+                        Some(base) => provider.with_base_url(base.to_string()),
+                        None => provider,
+                    })
+                },
             ))
         }
         "openai-compat" => {
             let key = resolve_api_key(api_key_override, "OPENAI_API_KEY", "openai-compat")?;
-            let base = std::env::var("OPENAI_BASE_URL")
+            let primary_base = std::env::var("OPENAI_BASE_URL")
                 .context("OPENAI_BASE_URL required for openai-compat")?;
-            Ok(Arc::new(nini_ai::openai_compat::OpenAiCompatProvider::new(
-                base, key,
-            )))
+            Ok(with_fallback_keys(
+                &key,
+                Some(primary_base.as_str()),
+                fallback_keys,
+                fallback_base_urls,
+                |k, b| -> Arc<dyn Provider> {
+                    let base = b.unwrap_or(primary_base.as_str());
+                    Arc::new(nini_ai::openai_compat::OpenAiCompatProvider::new(base, k))
+                },
+            ))
         }
         "google" if api_key_override.is_some() => {
             let key = resolve_api_key(api_key_override, "GOOGLE_API_KEY", "google")?;
             let base = std::env::var("GOOGLE_BASE_URL").ok();
-            Ok(Arc::new(match base {
-                Some(b) => nini_ai::google::GoogleProvider::with_base_url(b, key),
-                None => nini_ai::google::GoogleProvider::new(key),
-            }))
+            Ok(with_fallback_keys(
+                &key,
+                base.as_deref(),
+                fallback_keys,
+                fallback_base_urls,
+                |k, b| -> Arc<dyn Provider> {
+                    Arc::new(match b {
+                        Some(base) => nini_ai::google::GoogleProvider::with_base_url(base, k),
+                        None => nini_ai::google::GoogleProvider::new(k),
+                    })
+                },
+            ))
         }
         "google" => build_with_optional_base_url(
             "GOOGLE_API_KEY (or GEMINI_API_KEY)",
             "google",
+            fallback_keys,
+            fallback_base_urls,
             |key| nini_ai::google::GoogleProvider::new(key),
             |base, key| nini_ai::google::GoogleProvider::with_base_url(base, key),
         ),
@@ -1242,35 +1360,67 @@ pub fn build_provider(
         // of `DEEPSEEK_BASE_URL`. Inline the read.
         "deepseek" => {
             let key = resolve_api_key(api_key_override, "DEEPSEEK_API_KEY", "deepseek")?;
-            let provider = match std::env::var("DEEPSEEK_BASE_URL").ok() {
-                Some(base) => nini_ai::deepseek::DeepSeekProvider::with_base_url(base, key),
-                None => nini_ai::deepseek::DeepSeekProvider::new(key),
-            };
-            Ok(Arc::new(provider))
+            let base = std::env::var("DEEPSEEK_BASE_URL").ok();
+            Ok(with_fallback_keys(
+                &key,
+                base.as_deref(),
+                fallback_keys,
+                fallback_base_urls,
+                |k, b| -> Arc<dyn Provider> {
+                    Arc::new(match b {
+                        Some(base) => nini_ai::deepseek::DeepSeekProvider::with_base_url(base, k),
+                        None => nini_ai::deepseek::DeepSeekProvider::new(k),
+                    })
+                },
+            ))
         }
         "groq" => {
             let key = resolve_api_key(api_key_override, "GROQ_API_KEY", "groq")?;
-            let provider = match std::env::var("GROQ_BASE_URL").ok() {
-                Some(base) => nini_ai::groq::GroqProvider::with_base_url(base, key),
-                None => nini_ai::groq::GroqProvider::new(key),
-            };
-            Ok(Arc::new(provider))
+            let base = std::env::var("GROQ_BASE_URL").ok();
+            Ok(with_fallback_keys(
+                &key,
+                base.as_deref(),
+                fallback_keys,
+                fallback_base_urls,
+                |k, b| -> Arc<dyn Provider> {
+                    Arc::new(match b {
+                        Some(base) => nini_ai::groq::GroqProvider::with_base_url(base, k),
+                        None => nini_ai::groq::GroqProvider::new(k),
+                    })
+                },
+            ))
         }
         "mistral" => {
             let key = resolve_api_key(api_key_override, "MISTRAL_API_KEY", "mistral")?;
-            let provider = match std::env::var("MISTRAL_BASE_URL").ok() {
-                Some(base) => nini_ai::mistral::MistralProvider::with_base_url(base, key),
-                None => nini_ai::mistral::MistralProvider::new(key),
-            };
-            Ok(Arc::new(provider))
+            let base = std::env::var("MISTRAL_BASE_URL").ok();
+            Ok(with_fallback_keys(
+                &key,
+                base.as_deref(),
+                fallback_keys,
+                fallback_base_urls,
+                |k, b| -> Arc<dyn Provider> {
+                    Arc::new(match b {
+                        Some(base) => nini_ai::mistral::MistralProvider::with_base_url(base, k),
+                        None => nini_ai::mistral::MistralProvider::new(k),
+                    })
+                },
+            ))
         }
         "cohere" => {
             let key = resolve_api_key(api_key_override, "COHERE_API_KEY", "cohere")?;
-            let provider = match std::env::var("COHERE_BASE_URL").ok() {
-                Some(base) => nini_ai::cohere::CohereProvider::with_base_url(base, key),
-                None => nini_ai::cohere::CohereProvider::new(key),
-            };
-            Ok(Arc::new(provider))
+            let base = std::env::var("COHERE_BASE_URL").ok();
+            Ok(with_fallback_keys(
+                &key,
+                base.as_deref(),
+                fallback_keys,
+                fallback_base_urls,
+                |k, b| -> Arc<dyn Provider> {
+                    Arc::new(match b {
+                        Some(base) => nini_ai::cohere::CohereProvider::with_base_url(base, k),
+                        None => nini_ai::cohere::CohereProvider::new(k),
+                    })
+                },
+            ))
         }
         other => {
             // 两类不同的失败，两句不同的提示：
@@ -1296,6 +1446,58 @@ pub fn build_provider(
     }
 }
 
+/// Build the primary provider plus one provider per fallback key, and
+/// wrap them in a `FallbackProvider` when there is more than one.
+///
+/// `make` builds one provider from a credential and a base URL (the base
+/// URL is `None` when the provider has none):
+///
+///   * the primary gets `primary_key` and `primary_base`;
+///   * each entry of `fallback_keys` gets `fallback_base_urls[i]`, or the
+///     primary base URL when that entry is missing or empty.
+///
+/// Empty fallback keys and keys equal to the primary key are skipped.
+///
+/// The base URL entries are trimmed: clap splits `--fallback-base-urls`
+/// on `,` without trimming the pieces, so `"u1, u2"` leaves the second
+/// entry with a leading space — an invalid URL. A trimmed-empty entry
+/// counts as "no base URL" and reuses the primary's.
+///
+/// This is the **one** place the chain is assembled: a provider that
+/// supports key rotation (the anthropic one, the OpenAI-compatible
+/// ones) uses it, so a new dialect does not have to re-implement the
+/// rules.
+fn with_fallback_keys<F>(
+    primary_key: &str,
+    primary_base: Option<&str>,
+    fallback_keys: &[String],
+    fallback_base_urls: &[String],
+    make: F,
+) -> Arc<dyn Provider>
+where
+    F: Fn(&str, Option<&str>) -> Arc<dyn Provider>,
+{
+    let mut providers: Vec<Arc<dyn Provider>> = vec![make(primary_key, primary_base)];
+
+    for (i, fk) in fallback_keys.iter().enumerate() {
+        let trimmed = fk.trim();
+        if trimmed.is_empty() || trimmed == primary_key {
+            continue;
+        }
+        let fbase = fallback_base_urls
+            .get(i)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .or(primary_base);
+        providers.push(make(trimmed, fbase));
+    }
+    if providers.len() == 1 {
+        providers.remove(0)
+    } else {
+        Arc::new(nini_ai::fallback::FallbackProvider::new(providers))
+    }
+}
+
 /// Anthropic-specific helper: builds the primary provider + a
 /// chain of FallbackProvider instances if `fallback_keys` is non-empty.
 fn build_anthropic_with_fallbacks(
@@ -1306,42 +1508,33 @@ fn build_anthropic_with_fallbacks(
     let key = resolve_api_key(api_key_override, "ANTHROPIC_API_KEY", "anthropic")?;
     let base = std::env::var("ANTHROPIC_BASE_URL").ok();
 
-    let mut providers: Vec<Arc<dyn Provider>> = Vec::new();
-    providers.push(Arc::new(make_anthropic(&key, base.as_deref())));
-
-    for (i, fk) in fallback_keys.iter().enumerate() {
-        let trimmed = fk.trim();
-        if trimmed.is_empty() || trimmed == key {
-            continue;
-        }
-        let fbase = fallback_base_urls
-            .get(i)
-            .map(|s| s.as_str())
-            .filter(|s| !s.is_empty())
-            .or(base.as_deref());
-        providers.push(Arc::new(make_anthropic(trimmed, fbase)));
-    }
-    if providers.len() == 1 {
-        Ok(providers.remove(0))
-    } else {
-        Ok(Arc::new(nini_ai::fallback::FallbackProvider::new(
-            providers,
-        )))
-    }
+    Ok(with_fallback_keys(
+        &key,
+        base.as_deref(),
+        fallback_keys,
+        fallback_base_urls,
+        |k, b| Arc::new(make_anthropic(k, b)),
+    ))
 }
 
 /// Generic helper: build a provider with `API_KEY` env var +
 /// optional `BASE_URL` override. Avoids 6 nearly-identical branches
 /// in `build_provider`.
+///
+/// The chain (`--fallback-keys`) is assembled here, by the shared
+/// helper: one provider per key, each with its own base URL (its own
+/// `--fallback-base-urls` entry, or the primary's).
 fn build_with_optional_base_url<F, G, P>(
     env_var_desc: &str,
     env_var_name: &str,
+    fallback_keys: &[String],
+    fallback_base_urls: &[String],
     no_base: F,
     with_base: G,
 ) -> Result<Arc<dyn Provider>>
 where
-    F: FnOnce(String) -> P,
-    G: FnOnce(String, String) -> P,
+    F: Fn(String) -> P,
+    G: Fn(String, String) -> P,
     P: Provider + 'static,
 {
     // Special case: google auto-detects from GOOGLE_API_KEY OR GEMINI_API_KEY.
@@ -1354,10 +1547,18 @@ where
 
     let base_env = format!("{}_BASE_URL", env_var_name.to_uppercase());
     let base = std::env::var(&base_env).ok();
-    Ok(match base {
-        Some(b) => Arc::new(with_base(b, key)),
-        None => Arc::new(no_base(key)),
-    })
+    Ok(with_fallback_keys(
+        &key,
+        base.as_deref(),
+        fallback_keys,
+        fallback_base_urls,
+        |k, b| -> Arc<dyn Provider> {
+            Arc::new(match b {
+                Some(b) => with_base(b.to_string(), k.to_string()),
+                None => no_base(k.to_string()),
+            })
+        },
+    ))
 }
 
 /// Construct an `AnthropicProvider` with optional base URL override.
@@ -1862,7 +2063,7 @@ mod tests {
             Some("google-generative-ai"),
             Some("k"),
         );
-        let err = match build_models_json_provider("my-gw", &entry, None) {
+        let err = match build_models_json_provider("my-gw", &entry, None, &[], &[]) {
             Ok(_) => panic!("an api nini does not implement must not build a provider"),
             Err(e) => e,
         };
@@ -2017,6 +2218,44 @@ mod tests {
             vec![("X-NINI-Header".to_string(), "!echo hello".to_string())],
             "headers values must be sent verbatim — resolving them would run 
              `!command` and diverge from nini's own refusal policy"
+        );
+    }
+
+    /// `--fallback-base-urls` entries are trimmed.
+    ///
+    /// clap splits the flag's value on `,` and does **not** trim the
+    /// pieces, so `--fallback-base-urls "u1, u2"` leaves the second
+    /// entry with a leading space. A base URL with a leading space is
+    /// not a URL: the endpoint is built by string concatenation
+    /// (`nini_ai::api_url::chat_completions_url`), so the request goes
+    /// out to an address that cannot be parsed.
+    ///
+    /// A trimmed-empty entry means "no base URL" and reuses the
+    /// primary's.
+    #[test]
+    fn a_fallback_base_url_is_trimmed() {
+        let seen: std::sync::Mutex<Vec<(String, Option<String>)>> =
+            std::sync::Mutex::new(Vec::new());
+        with_fallback_keys(
+            "primary-key",
+            Some("http://primary.example"),
+            &["second-key".to_string()],
+            &[" http://fallback.example ".to_string()],
+            |key, base| -> Arc<dyn Provider> {
+                seen.lock()
+                    .unwrap()
+                    .push((key.to_string(), base.map(str::to_string)));
+                Arc::new(nini_ai::openai::OpenAiProvider::new("unused"))
+            },
+        );
+
+        let seen = seen.into_inner().unwrap();
+        assert_eq!(seen.len(), 2, "the primary and one fallback: {seen:?}");
+        assert_eq!(seen[1].0, "second-key", "the fallback gets the next key");
+        assert_eq!(
+            seen[1].1.as_deref(),
+            Some("http://fallback.example"),
+            "the base URL must be trimmed: {seen:?}"
         );
     }
 }
