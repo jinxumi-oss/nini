@@ -895,10 +895,11 @@ impl WorkflowEngine {
                         unit.acceptance
                     );
                     let baseline_dir = baseline_dir.clone();
+                    let task_dir_buf = task_dir.to_path_buf();
                     tasks.spawn(async move {
                         // 哨兵：执行前对写入文件做基线快照（失败可回滚）
                         if let Some(dir) = baseline_dir.as_ref() {
-                            if let Err(e) = snapshot_files(dir, &writes) {
+                            if let Err(e) = snapshot_files(dir, &task_dir_buf, &writes) {
                                 return Err(format!("单元 {} 基线快照失败: {}", unit_id, e));
                             }
                         }
@@ -919,7 +920,7 @@ impl WorkflowEngine {
                             executed.insert(id.clone());
                             // 哨兵：单元成功后清理其基线快照（确认无回滚需求）
                             if let Some(dir) = &baseline_dir {
-                                cleanup_baselines(dir, &writes);
+                                cleanup_baselines(dir, task_dir, &writes);
                             }
                             if let Some(dependents) = dep_map.get(&id) {
                                 for dep in dependents {
@@ -932,7 +933,7 @@ impl WorkflowEngine {
                         Ok(Err(msg)) => {
                             // 哨兵：单元失败，触发回滚该单元的写入文件
                             if let Some(dir) = &baseline_dir {
-                                rollback_unit(dir, &msg);
+                                rollback_unit(dir, task_dir, &msg);
                             }
                             return Err(WorkflowResult::Stopped(msg));
                         }
@@ -961,7 +962,7 @@ impl WorkflowEngine {
                 );
                 // 哨兵：执行前对写入文件做基线快照（失败可回滚）
                 if let Some(dir) = &baseline_dir {
-                    if let Err(e) = snapshot_files(dir, &writes) {
+                    if let Err(e) = snapshot_files(dir, task_dir, &writes) {
                         return Err(WorkflowResult::Failed(format!(
                             "单元 {} 基线快照失败: {}",
                             unit.id, e
@@ -972,7 +973,7 @@ impl WorkflowEngine {
                 if !out.is_ok() {
                     // 哨兵：失败回滚
                     if let Some(dir) = &baseline_dir {
-                        rollback_unit(dir, &format!("单元 {} 失败", unit.id));
+                        rollback_unit(dir, task_dir, &format!("单元 {} 失败", unit.id));
                     }
                     return Err(WorkflowResult::Stopped(format!(
                         "worker 执行单元 {} 失败: {}",
@@ -983,7 +984,7 @@ impl WorkflowEngine {
                 changes.push_str(&format!("## 单元 {}\n\n{}\n\n", unit.id, out.text));
                 executed.insert(unit.id.clone());
                 if let Some(dir) = &baseline_dir {
-                    cleanup_baselines(dir, &writes);
+                    cleanup_baselines(dir, task_dir, &writes);
                 }
                 if let Some(dependents) = dep_map.get(&unit.id) {
                     for dep in dependents {
@@ -1028,18 +1029,66 @@ fn resolve_path(task_dir: &std::path::Path, p: &str) -> String {
     }
 }
 
+/// 哨兵：把相对路径编码为可安全作为文件名的字符串（可逆）。
+/// 编码 `%`→`%25`、`/`→`%2F`、`\`→`%5C`；解码逆序。
+/// 文件名中的 `__` 不会被误当作分隔符，避免回滚时路径还原错误。
+fn encode_rel(rel: &std::path::Path) -> String {
+    let mut out = String::new();
+    for c in rel.to_string_lossy().chars() {
+        match c {
+            '%' => out.push_str("%25"),
+            '/' => out.push_str("%2F"),
+            '\\' => out.push_str("%5C"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// 把 `encode_rel` 编码的字符串解码回路径（可逆）。
+fn decode_rel(encoded: &str) -> std::path::PathBuf {
+    let bytes = encoded.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+            match hex {
+                "25" => { out.push(b'%'); i += 3; }
+                "2F" => { out.push(b'/'); i += 3; }
+                "5C" => { out.push(b'\\'); i += 3; }
+                _ => { out.push(b'%'); i += 1; }
+            }
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    std::path::PathBuf::from(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// 回滚目标：相对路径拼到任务目录根，绝对路径原样使用。
+fn rollback_target(task_dir: &std::path::Path, rel: &std::path::Path) -> std::path::PathBuf {
+    if rel.is_absolute() {
+        rel.to_path_buf()
+    } else {
+        task_dir.join(rel)
+    }
+}
+
 /// 哨兵：对写入文件做基线快照（执行前备份，失败可回滚）。
 ///
-/// 对已存在的文件：备份内容到基线目录（扁平化名）。
+/// 对已存在的文件：备份内容到基线目录（编码名，可逆）。
 /// 对不存在的文件（即将被创建）：写 `.missing__` 标记，回滚时删除该文件。
 fn snapshot_files(
     baseline_dir: &std::path::Path,
+    task_dir: &std::path::Path,
     writes: &[String],
 ) -> std::result::Result<(), String> {
     for w in writes {
         let src = std::path::Path::new(w);
-        let rel = src.strip_prefix(task_dir_of(w)).unwrap_or(src);
-        let flat = rel.to_string_lossy().replace(['/', '\\'], "__");
+        let rel = src.strip_prefix(task_dir).unwrap_or(src);
+        let flat = encode_rel(rel);
         match std::fs::read(src) {
             Ok(buf) => {
                 let dst = baseline_dir.join(&flat);
@@ -1058,18 +1107,18 @@ fn snapshot_files(
 }
 
 /// 哨兵：单元成功后，清理该单元的基线快照（确认无需回滚）。
-fn cleanup_baselines(baseline_dir: &std::path::Path, writes: &[String]) {
+fn cleanup_baselines(baseline_dir: &std::path::Path, task_dir: &std::path::Path, writes: &[String]) {
     for w in writes {
         let src = std::path::Path::new(w);
-        let rel = src.strip_prefix(task_dir_of(w)).unwrap_or(src);
-        let flat = rel.to_string_lossy().replace(['/', '\\'], "__");
+        let rel = src.strip_prefix(task_dir).unwrap_or(src);
+        let flat = encode_rel(rel);
         let _ = std::fs::remove_file(baseline_dir.join(&flat));
         let _ = std::fs::remove_file(baseline_dir.join(format!(".missing__{}", flat)));
     }
 }
 
 /// 哨兵：单元失败，按基线快照回滚写入文件。
-fn rollback_unit(baseline_dir: &std::path::Path, _msg: &str) {
+fn rollback_unit(baseline_dir: &std::path::Path, task_dir: &std::path::Path, _msg: &str) {
     // 遍历基线目录，恢复所有尚未清理的快照
     if let Ok(entries) = std::fs::read_dir(baseline_dir) {
         for entry in entries.flatten() {
@@ -1077,34 +1126,20 @@ fn rollback_unit(baseline_dir: &std::path::Path, _msg: &str) {
             let name_str: String = entry.file_name().to_string_lossy().into_owned();
             if let Some(rest) = name_str.strip_prefix(".missing__") {
                 // 缺失标记：文件原本不存在，回滚时删除
-                let flat = rest.replace("__", "/");
-                let _ = std::fs::remove_file(&flat);
+                let rel = decode_rel(rest);
+                let _ = std::fs::remove_file(rollback_target(task_dir, &rel));
                 continue;
             }
             let buf = std::fs::read(&path);
             if let Ok(buf) = buf {
-                // 还原：把扁平名还原成原始相对路径，再拼到任务目录根
-                if let Some(orig) = decode_flat(&name_str) {
-                    let _ = std::fs::write(&orig, buf);
-                }
+                // 还原：把编码名还原成原始路径，再定位到任务目录
+                let rel = decode_rel(&name_str);
+                let _ = std::fs::write(rollback_target(task_dir, &rel), buf);
             }
         }
     }
     // 回滚已完成（文件已按基线快照恢复）；不在 stderr 写日志——
     // TUI 正在画屏，直接 eprintln 会破坏显示（见 nini-tui/tests/no_terminal_writes.rs）。
-}
-
-/// 从任务目录中推断路径的根。
-fn task_dir_of(_abs: &str) -> &std::path::Path {
-    // 简化：无法精确推断时，返回空路径，strip_prefix 将失败并回退到绝对路径
-    std::path::Path::new("")
-}
-
-/// 把扁平名解码回原始相对路径（用于回滚时定位目标）。
-fn decode_flat(flat: &str) -> Option<std::path::PathBuf> {
-    let replaced = flat.replace("__", "/");
-    // 仅当路径含目录分隔时视为相对路径，否则视为文件名
-    Some(std::path::PathBuf::from(replaced))
 }
 
 /// 用离线模式跑一个完整工作流。
@@ -1421,5 +1456,99 @@ mod tests {
         let task_dir = work_dir.join("t-revise");
         assert!(task_dir.join("plan.md").exists());
         let _ = fs::remove_dir_all(work_dir);
+    }
+
+    // ── M0 回滚机制往返测试 ──────────────────────────────────────────
+    // 覆盖三类边界：多级目录、含下划线文件名、新建文件。
+    // 验证快照 → 篡改 → 回滚后内容与基线一致。
+
+    #[test]
+    fn encode_decode_rel_roundtrip_multi_level() {
+        let rel = std::path::Path::new("src/foo/bar.rs");
+        let enc = encode_rel(rel);
+        assert_eq!(enc, "src%2Ffoo%2Fbar.rs");
+        assert_eq!(decode_rel(&enc), *rel);
+    }
+
+    #[test]
+    fn encode_decode_rel_roundtrip_underscores() {
+        // 文件名含 `__`，编码后不应被误当分隔符
+        let rel = std::path::Path::new("src/__init__.rs");
+        let enc = encode_rel(rel);
+        assert_eq!(enc, "src%2F__init__.rs");
+        assert_eq!(decode_rel(&enc), *rel);
+    }
+
+    #[test]
+    fn encode_decode_rel_roundtrip_percent_and_backslash() {
+        let rel = std::path::Path::new(r"a/b%c\d.txt");
+        let enc = encode_rel(rel);
+        assert_eq!(enc, "a%2Fb%25c%5Cd.txt");
+        assert_eq!(decode_rel(&enc), *rel);
+    }
+
+    fn make_task_dir(name: &str) -> PathBuf {
+        let dir = temp_work_dir(name);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// 多级目录：快照 → 篡改 → 回滚，内容恢复。
+    #[test]
+    fn snapshot_rollback_multi_level_dir() {
+        let task_dir = make_task_dir("rollback-multi");
+        let baseline = task_dir.join("baseline");
+        fs::create_dir_all(&baseline).unwrap();
+        // 建立多级目录文件
+        let file = task_dir.join("src/foo/bar.rs");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "original").unwrap();
+        let writes = vec![file.to_string_lossy().to_string()];
+
+        snapshot_files(&baseline, &task_dir, &writes).unwrap();
+        // 篡改
+        fs::write(&file, "modified").unwrap();
+        rollback_unit(&baseline, &task_dir, "test");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "original");
+        let _ = fs::remove_dir_all(task_dir);
+    }
+
+    /// 含下划线文件名：快照 → 篡改 → 回滚，内容恢复（验证 `__` 不被误解析）。
+    #[test]
+    fn snapshot_rollback_underscore_filename() {
+        let task_dir = make_task_dir("rollback-underscore");
+        let baseline = task_dir.join("baseline");
+        fs::create_dir_all(&baseline).unwrap();
+        let file = task_dir.join("src/__init__.rs");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "original").unwrap();
+        let writes = vec![file.to_string_lossy().to_string()];
+
+        snapshot_files(&baseline, &task_dir, &writes).unwrap();
+        fs::write(&file, "modified").unwrap();
+        rollback_unit(&baseline, &task_dir, "test");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "original");
+        let _ = fs::remove_dir_all(task_dir);
+    }
+
+    /// 新建文件：文件不存在时写 `.missing__` 标记，回滚时删除。
+    #[test]
+    fn snapshot_rollback_new_file_marker() {
+        let task_dir = make_task_dir("rollback-new");
+        let baseline = task_dir.join("baseline");
+        fs::create_dir_all(&baseline).unwrap();
+        let file = task_dir.join("src/new_file.rs");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        // 文件不存在
+        let writes = vec![file.to_string_lossy().to_string()];
+        assert!(!file.exists());
+
+        snapshot_files(&baseline, &task_dir, &writes).unwrap();
+        // 写入文件（模拟单元创建）
+        fs::write(&file, "created").unwrap();
+        // 回滚应删除该文件
+        rollback_unit(&baseline, &task_dir, "test");
+        assert!(!file.exists(), "回滚应删除新建文件");
+        let _ = fs::remove_dir_all(task_dir);
     }
 }
