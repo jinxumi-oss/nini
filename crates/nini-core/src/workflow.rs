@@ -1136,6 +1136,35 @@ impl WorkflowEngine {
         &self.config
     }
 
+    /// 纯函数：检查同并行组内各单元的写入文件是否有交集（操作隔离 §5.2.4）。
+    ///
+    /// 并行执行时，同组各单元并发写文件。若两单元声明写同一文件，
+    /// 并发会相互覆盖——这是越界改动的风险（源码核实：原 `parallel_group`
+    /// + `files_writes` 仅声明文件，无越界校验）。本函数在并行组执行前
+    /// 校验，发现交集即返回冲突描述，由编排器停机（§5.2.4 越界即停）。
+    ///
+    /// 返回 `Some(描述)` 表示存在写入文件冲突；`None` 表示安全。
+    pub fn check_write_isolation(group: &[&ChangeUnit]) -> Option<String> {
+        // 对每对单元，检查 writes 交集
+        for (i, u_a) in group.iter().enumerate() {
+            for u_b in group.iter().skip(i + 1) {
+                let overlap: Vec<&String> = u_a
+                    .files_writes
+                    .iter()
+                    .filter(|wa| u_b.files_writes.iter().any(|wb| wa.as_str() == wb.as_str()))
+                    .collect();
+                if !overlap.is_empty() {
+                    let files = overlap.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ");
+                    return Some(format!(
+                        "并行组操作隔离冲突：单元 {} 与 {} 均声明写入文件 [{}]，并发会相互覆盖（§5.2.4 操作隔离）",
+                        u_a.id, u_b.id, files
+                    ));
+                }
+            }
+        }
+        None
+    }
+
     /// 按依赖拓扑 + 并行组调度，执行所有最小单元（带工作区哨兵 + M2 预算看门狗）。
     ///
     /// - 拓扑排序：依赖未满足的单元不启动。
@@ -1208,6 +1237,12 @@ impl WorkflowEngine {
 
             // 并发执行每个并行组
             for group_units in groups.values() {
+                // M6 操作隔离：并行组内各单元写入文件不得交集，否则并发覆盖
+                // （§5.2.4 操作隔离，越界即停）。在 spawn 前校验，发现冲突立即停机。
+                let group_refs: Vec<&ChangeUnit> = group_units.iter().collect();
+                if let Some(conflict) = Self::check_write_isolation(&group_refs) {
+                    return Err(WorkflowResult::Stopped(conflict));
+                }
                 // 并发上限：同组内同时在飞的 worker 数（保护同一把 key 的上游限流桶）。
                 let cap = self.config.max_parallel_workers.max(1);
                 let sem = Arc::new(tokio::sync::Semaphore::new(cap));
@@ -3704,6 +3739,210 @@ mod tests {
              .await;
          assert!(result.is_completed(), "standard 应完成: {:?}", result);
          assert!(work_dir.join("t-std/facts.md").exists(), "standard 应产出 facts.md");
+         let _ = fs::remove_dir_all(work_dir);
+     }
+ 
+     // ── M6 多 agent 操作隔离强化测试 ──────────────────────────────────
+     // 覆盖：check_write_isolation 纯函数各分支（交集/无交集/空组/单元素）、
+     // run_workers 端到端（并行组越界写入冲突被检出并停机，不误伤正常并行）。
+     // 停止条件 §M6：操作隔离单测 + 接口边界单测 + 全工作区 0 失败。
+ 
+     /// 构造一个单元（指定 id、写入文件、并行组）。
+     fn m6_unit(id: &str, writes: &[&str], group: &str) -> ChangeUnit {
+         let mut u = ChangeUnit::new(id);
+         u.files_writes = writes.iter().map(|s| s.to_string()).collect();
+         u.evidence = "已确认".into();
+         u.rollback = "git checkout x.rs".into();
+         u.parallel_group = Some(group.to_string());
+         u
+     }
+ 
+     /// 纯函数：两单元写入文件无交集 → 安全（None）。
+     #[test]
+     fn m6_isolation_no_overlap_safe() {
+         let u1 = m6_unit("u1", &["a.rs"], "g1");
+         let u2 = m6_unit("u2", &["b.rs"], "g1");
+         let refs: Vec<&ChangeUnit> = vec![&u1, &u2];
+         assert!(WorkflowEngine::check_write_isolation(&refs).is_none(), "无交集应安全");
+     }
+ 
+     /// 纯函数：两单元写入文件有交集 → 检出冲突（Some）。
+     #[test]
+     fn m6_isolation_overlap_detected() {
+         let u1 = m6_unit("u1", &["a.rs", "shared.rs"], "g1");
+         let u2 = m6_unit("u2", &["b.rs", "shared.rs"], "g1");
+         let refs: Vec<&ChangeUnit> = vec![&u1, &u2];
+         let conflict = WorkflowEngine::check_write_isolation(&refs);
+         let conflict = conflict.expect("有交集应检出冲突");
+         assert!(conflict.contains("操作隔离冲突"), "应报操作隔离冲突: {conflict}");
+         assert!(conflict.contains("u1") && conflict.contains("u2"), "应指明冲突单元: {conflict}");
+         assert!(conflict.contains("shared.rs"), "应指明冲突文件: {conflict}");
+     }
+ 
+     /// 纯函数：三个单元，其中一对有交集 → 检出（遍历所有对）。
+     #[test]
+     fn m6_isolation_multi_unit_detects_any_pair() {
+         let u1 = m6_unit("u1", &["a.rs"], "g1");
+         let u2 = m6_unit("u2", &["b.rs"], "g1");
+         let u3 = m6_unit("u3", &["a.rs"], "g1"); // 与 u1 交集
+         let refs: Vec<&ChangeUnit> = vec![&u1, &u2, &u3];
+         let conflict = WorkflowEngine::check_write_isolation(&refs);
+         let conflict = conflict.expect("u1 与 u3 交集应检出");
+         assert!(conflict.contains("u1") && conflict.contains("u3"), "应指明 u1 与 u3: {conflict}");
+     }
+ 
+     /// 纯函数：空组 → 安全。
+     #[test]
+     fn m6_isolation_empty_group_safe() {
+         let refs: Vec<&ChangeUnit> = vec![];
+         assert!(WorkflowEngine::check_write_isolation(&refs).is_none());
+     }
+ 
+     /// 纯函数：单元素组 → 安全（无对可比）。
+     #[test]
+     fn m6_isolation_single_unit_safe() {
+         let u1 = m6_unit("u1", &["a.rs"], "g1");
+         let refs: Vec<&ChangeUnit> = vec![&u1];
+         assert!(WorkflowEngine::check_write_isolation(&refs).is_none());
+     }
+ 
+     /// 纯函数：两单元都写多个文件，其中一对交集 → 检出并列出该文件。
+     #[test]
+     fn m6_isolation_multiple_overlapping_files() {
+         let u1 = m6_unit("u1", &["x.rs", "y.rs"], "g1");
+         let u2 = m6_unit("u2", &["y.rs", "z.rs"], "g1");
+         let refs: Vec<&ChangeUnit> = vec![&u1, &u2];
+         let conflict = WorkflowEngine::check_write_isolation(&refs).expect("y.rs 交集应检出");
+         assert!(conflict.contains("y.rs"), "应指明 y.rs: {conflict}");
+     }
+ 
+     /// 端到端：并行组两单元写入同一文件 → run_workers 停机并报操作隔离冲突。
+     ///
+     /// 这是 M6 的核心验收：并行时越界改动被检出（§5.2.4 越界即停）。
+     /// 在 spawn 前校验，不会实际启动 worker。
+     #[tokio::test]
+     async fn m6_parallel_group_write_conflict_stops_run() {
+         let work_dir = temp_work_dir("m6-conflict");
+         let task_dir = work_dir.join("t-conflict");
+         fs::create_dir_all(&task_dir).unwrap();
+         let engine = WorkflowEngine::new(WorkflowConfig::from_path(&work_dir));
+ 
+         // u1 与 u2 同并行组，均声明写 shared.rs → 越界冲突
+         let mut plan = Plan::new();
+         plan.info = vec!["需求：M6 操作隔离校验".into()];
+         plan.units.push(m6_unit("u1", &["shared.rs"], "g1"));
+         plan.units.push(m6_unit("u2", &["shared.rs"], "g1"));
+ 
+         let providers = RoleProviders {
+             scout: Some(mock("facts")),
+             planner: mock(PLAN_MD),
+             gate: mock("APPROVE"),
+             worker: mock_writing("执行完成", &[task_dir.join("shared.rs")]),
+             verifier: mock("ok"),
+         };
+ 
+         let result = engine
+             .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None)
+             .await;
+         match result {
+             Err(WorkflowResult::Stopped(msg)) => {
+                 assert!(
+                     msg.contains("操作隔离冲突"),
+                     "应报操作隔离冲突: {msg}"
+                 );
+                 assert!(msg.contains("u1") && msg.contains("u2"), "应指明冲突单元: {msg}");
+                 assert!(msg.contains("shared.rs"), "应指明冲突文件: {msg}");
+             }
+             other => panic!("应停机（操作隔离冲突），实际: {other:?}"),
+         }
+         let _ = fs::remove_dir_all(work_dir);
+     }
+ 
+     /// 端到端：并行组各单元写不同文件 → 正常完成，不误伤。
+     #[tokio::test]
+     async fn m6_parallel_group_distinct_writes_completes() {
+         let work_dir = temp_work_dir("m6-ok");
+         let task_dir = work_dir.join("t-ok");
+         fs::create_dir_all(&task_dir).unwrap();
+         let engine = WorkflowEngine::new(WorkflowConfig::from_path(&work_dir));
+ 
+         // u1 写 a.rs，u2 写 b.rs，无交集 → 正常完成
+         let mut plan = Plan::new();
+         plan.info = vec!["需求：M6 正常并行".into()];
+         plan.units.push(m6_unit("u1", &["a.rs"], "g1"));
+         plan.units.push(m6_unit("u2", &["b.rs"], "g1"));
+ 
+         let providers = RoleProviders {
+             scout: Some(mock("facts")),
+             planner: mock(PLAN_MD),
+             gate: mock("APPROVE"),
+             worker: mock_writing(
+                 "执行完成",
+                 &[task_dir.join("a.rs"), task_dir.join("b.rs")],
+             ),
+             verifier: mock("ok"),
+         };
+ 
+         let result = engine
+             .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None)
+             .await;
+         let changes = match result {
+             Ok(c) => c,
+             Err(e) => panic!("无交集应正常完成: {e:?}"),
+         };
+         assert!(changes.contains("## 单元 u1"), "应含 u1 记录: {changes}");
+         assert!(changes.contains("## 单元 u2"), "应含 u2 记录: {changes}");
+         let _ = fs::remove_dir_all(work_dir);
+     }
+ 
+     /// 接口边界：下游单元只消费上游声明产物，不重猜。
+     ///
+     /// 验证 reads_satisfied 的"被依赖写出视为满足"逻辑（§5.2.2 接口明确）：
+     /// 若下游 read 的文件由其依赖单元声明写出，则前置满足，不阻断。
+     #[tokio::test]
+     async fn m6_downstream_consumes_upstream_output() {
+         let work_dir = temp_work_dir("m6-interface");
+         let task_dir = work_dir.join("t-iface");
+         fs::create_dir_all(&task_dir).unwrap();
+         let engine = WorkflowEngine::new(WorkflowConfig::from_path(&work_dir));
+ 
+         // u1 写 a.rs；u2 读 a.rs（由 u1 产出），依赖 u1 → 前置满足（不阻断）
+         let mut u1 = m6_unit("u1", &["a.rs"], "g1");
+         u1.parallel_group = None; // 串行
+         let mut u2 = ChangeUnit::new("u2");
+         u2.files_reads = vec!["a.rs".into()];
+         u2.files_writes = vec!["b.rs".into()];
+         u2.evidence = "已确认".into();
+         u2.rollback = "git checkout b.rs".into();
+         u2.depends_on = vec!["u1".into()];
+         u2.parallel_group = None;
+ 
+         let mut plan = Plan::new();
+         plan.info = vec!["需求：接口边界".into()];
+         plan.units.push(u1);
+         plan.units.push(u2);
+ 
+         let providers = RoleProviders {
+             scout: Some(mock("facts")),
+             planner: mock(PLAN_MD),
+             gate: mock("APPROVE"),
+             worker: mock_writing(
+                 "执行完成",
+                 &[task_dir.join("a.rs"), task_dir.join("b.rs")],
+             ),
+             verifier: mock("ok"),
+         };
+ 
+         // u2 读的 a.rs 由依赖 u1 写出 → 前置满足，不应因 reads 缺失而停机
+         let result = engine
+             .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None)
+             .await;
+         let changes = match result {
+             Ok(c) => c,
+             Err(e) => panic!("下游应消费上游产物，不应阻断: {e:?}"),
+         };
+         assert!(changes.contains("## 单元 u1"), "应含 u1 记录");
+         assert!(changes.contains("## 单元 u2"), "应含 u2 记录");
          let _ = fs::remove_dir_all(work_dir);
      }
  }
