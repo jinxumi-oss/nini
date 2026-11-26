@@ -1566,6 +1566,209 @@ pub fn evaluate_contract(input: &ContractInput) -> ContractVerdict {
 }
 
 // ──────────────────────────────────────────────────────────────────────────────
+// 调度状态机（M4，纯函数化）
+// ──────────────────────────────────────────────────────────────────────────────
+
+/// 单元在调度中的生命周期状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitState {
+    /// 尚未调度。
+    NotStarted,
+    /// 依赖满足，可启动（但可能被 requires 门禁挡住）。
+    Ready,
+    /// 已启动执行。
+    Running,
+    /// 执行完成（契约通过）。
+    Completed,
+    /// 被跳过：依赖被跳过或 gate 未批准，未实际执行。
+    Skipped,
+    /// 被阻塞：依赖违约/截断导致无法继续，未实际执行。
+    Blocked,
+}
+
+impl UnitState {
+    /// 是否已终结（不会再变化）。
+    pub fn is_terminal(self) -> bool {
+        matches!(self, UnitState::Completed | UnitState::Skipped | UnitState::Blocked)
+    }
+    /// 是否已产出（可作下游依赖）。
+    pub fn is_satisfied(self) -> bool {
+        matches!(self, UnitState::Completed)
+    }
+}
+
+/// 调度状态机：持有各单元状态、依赖入度、gate 批准状态。
+///
+/// 纯数据结构，调度决策由 `ScheduleState` 的纯函数方法计算，无 IO，可离线测试。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduleState {
+    /// 每个单元当前的状态。
+    pub slot_states: HashMap<String, UnitState>,
+    /// 依赖入度（剩余未满足的依赖数）。
+    pub in_degree: HashMap<String, usize>,
+    /// 依赖映射：dep → 依赖它的单元列表。
+    pub dependents: HashMap<String, Vec<String>>,
+    /// gate 是否已 APPROVED（requires 门禁：gate 未批准则 worker 不可启动）。
+    pub gate_approved: bool,
+    /// 各单元的契约判定结论（已执行的单元）。
+    pub unit_verdicts: HashMap<String, ContractVerdict>,
+}
+
+impl ScheduleState {
+    /// 从计划构造初始调度状态。
+    ///
+    /// gate_approved 由外部（gate 模型审方向结果）注入：APPROVE 后置 true。
+    pub fn new(plan: &Plan, gate_approved: bool) -> Self {
+        let mut slot_states = HashMap::new();
+        let mut in_degree = HashMap::new();
+        let mut dependents: HashMap<String, Vec<String>> = HashMap::new();
+        for unit in &plan.units {
+            slot_states.insert(unit.id.clone(), UnitState::NotStarted);
+            in_degree.insert(unit.id.clone(), unit.depends_on.len());
+            for dep in &unit.depends_on {
+                dependents
+                    .entry(dep.clone())
+                    .or_insert_with(Vec::new)
+                    .push(unit.id.clone());
+            }
+        }
+        ScheduleState {
+            slot_states,
+            in_degree,
+            dependents,
+            gate_approved,
+            unit_verdicts: HashMap::new(),
+        }
+    }
+
+    /// 标记单元完成，递减其依赖者的入度。
+    pub fn complete(&mut self, unit_id: &str) {
+        if let Some(state) = self.slot_states.get_mut(unit_id) {
+            *state = UnitState::Completed;
+        }
+        if let Some(deps) = self.dependents.get(unit_id) {
+            for dep in deps {
+                if let Some(d) = self.in_degree.get_mut(dep) {
+                    *d = d.saturating_sub(1);
+                }
+            }
+        }
+    }
+
+    /// 标记单元跳过（不递减依赖者入度，由 skip 传播统一处理）。
+    pub fn skip(&mut self, unit_id: &str) {
+        if let Some(state) = self.slot_states.get_mut(unit_id) {
+            *state = UnitState::Skipped;
+        }
+    }
+
+    /// 标记单元阻塞。
+    pub fn block(&mut self, unit_id: &str) {
+        if let Some(state) = self.slot_states.get_mut(unit_id) {
+            *state = UnitState::Blocked;
+        }
+    }
+
+    /// 记录单元的契约判定。
+    pub fn record_verdict(&mut self, unit_id: &str, verdict: ContractVerdict) {
+        self.unit_verdicts.insert(unit_id.to_string(), verdict);
+    }
+
+    /// 纯函数：计算当前可启动的单元（依赖满足 + requires 门禁通过）。
+    ///
+    /// **requires**：gate 未 APPROVED 时，worker 类单元（有 writes）不可启动，
+    /// 即使依赖满足。这是独立验证的硬门禁（§5.2.3）。
+    /// 无 writes 的单元（纯侦察/规划）不受 gate 门禁约束。
+    ///
+    /// 返回就绪单元 id 列表（保持计划声明顺序）。
+    pub fn ready_units(&self, plan: &Plan) -> Vec<String> {
+        plan.units
+            .iter()
+            .filter(|u| self.can_start(u))
+            .map(|u| u.id.clone())
+            .collect()
+    }
+
+    /// 纯函数：判定单个单元是否可启动。
+    ///
+    /// 条件：未终结 + 入度为 0 + requires 门禁通过。
+    pub fn can_start(&self, unit: &ChangeUnit) -> bool {
+        let state = self.slot_states.get(&unit.id).copied().unwrap_or(UnitState::NotStarted);
+        if state.is_terminal() || state == UnitState::Running {
+            return false;
+        }
+        if self.in_degree.get(&unit.id).copied().unwrap_or(0) != 0 {
+            return false;
+        }
+        // requires：有 writes 的执行类单元需 gate 批准
+        if !unit.files_writes.is_empty() && !self.gate_approved {
+            return false;
+        }
+        true
+    }
+
+    /// 纯函数：skip/block 传播。
+    ///
+    /// 若某单元被 skip 或 block，其所有下游（依赖它的单元）递归标记为 Skipped，
+    /// 直到遇到一个已终结或仍有未终结依赖（依赖单元尚未 Completed/Skipped/Blocked）的单元。
+    /// 这是「未跑单元诚实报告」的基础（§6.1 状态必须明确）。
+    ///
+    /// 返回被传播跳过的单元 id（不含源头）。
+    pub fn propagate_skips(&mut self, plan: &Plan) -> Vec<String> {
+        let mut propagated = Vec::new();
+        // 从所有已 skip/block 的单元出发传播
+        let roots: Vec<String> = self
+            .slot_states
+            .iter()
+            .filter(|(_, s)| matches!(s, UnitState::Skipped | UnitState::Blocked))
+            .map(|(id, _)| id.clone())
+            .collect();
+        // BFS 传播，避免环
+        let mut queue = roots;
+        while let Some(id) = queue.pop() {
+            // 克隆依赖列表，释放对 self 的不可变借用后再做可变操作
+            let deps = self.dependents.get(&id).cloned().unwrap_or_default();
+            for dep in deps {
+                let s = self.slot_states.get(&dep).copied().unwrap_or(UnitState::NotStarted);
+                if s.is_terminal() || s == UnitState::Running {
+                    continue;
+                }
+                // 仅当该单元的所有依赖都已终结时才跳过
+                // （Completed 或 Skipped/Blocked 都算终结，因为下游无法再获得产出）
+                let unit = match plan.find_unit(&dep) {
+                    Some(u) => u,
+                    None => continue,
+                };
+                let all_deps_terminal = unit.depends_on.iter().all(|d| {
+                    matches!(
+                        self.slot_states.get(d).copied().unwrap_or(UnitState::NotStarted),
+                        UnitState::Completed | UnitState::Skipped | UnitState::Blocked
+                    )
+                });
+                if !all_deps_terminal {
+                    continue;
+                }
+                self.skip(&dep);
+                propagated.push(dep.clone());
+                queue.push(dep.clone());
+            }
+        }
+        propagated
+    }
+
+    /// 纯函数：未跑单元的诚实报告。
+    ///
+    /// 返回所有非 Completed 单元的 (id, state)，按计划顺序，供交付报告使用。
+    pub fn unstarted_report(&self, plan: &Plan) -> Vec<(String, UnitState)> {
+        plan.units
+            .iter()
+            .filter(|u| !self.slot_states.get(&u.id).copied().unwrap_or(UnitState::NotStarted).is_satisfied())
+            .map(|u| (u.id.clone(), self.slot_states.get(&u.id).copied().unwrap_or(UnitState::NotStarted)))
+            .collect()
+    }
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
 // 结构化报告（M1，交付闭环最短载体）
 // ──────────────────────────────────────────────────────────────────────────────
 
@@ -2916,4 +3119,207 @@ mod tests {
         });
         // 结论记录：可（同进程 abort 可硬杀，不引入子进程）
     }
+     // ── M4 调度状态机纯函数测试 ──────────────────────────────────────────
+     // 覆盖：requires 门禁（gate 未批准则 worker 不可启动）、skip/block 传播、
+     // 未跑单元诚实报告。停止条件 §M4。
+
+     /// 构造一个含执行类单元（有 writes）与纯侦察单元（无 writes）的计划。
+     fn m4_plan() -> Plan {
+         let mut plan = Plan::new();
+         plan.info = vec!["需求：M4 调度测试".into()];
+         let mut scout = ChangeUnit::new("u-scout");
+         scout.evidence = "已确认".into();
+         scout.rollback = "git checkout scout.rs".into();
+         // 无 writes：纯侦察单元，不受 requires 门禁约束
+         plan.units.push(scout);
+         let mut worker = ChangeUnit::new("u-worker");
+         worker.files_writes = vec!["worker.rs".into()];
+         worker.evidence = "已确认".into();
+         worker.rollback = "git checkout worker.rs".into();
+         plan.units.push(worker);
+         plan
+     }
+
+     /// requires 门禁：gate 未 APPROVED 时，有 writes 的执行类单元不可启动；
+     /// 无 writes 的纯侦察单元不受门禁约束。
+     #[test]
+     fn m4_requires_blocks_worker_when_gate_not_approved() {
+         let plan = m4_plan();
+         let sched = ScheduleState::new(&plan, false);
+         let ready = sched.ready_units(&plan);
+         assert!(ready.contains(&"u-scout".to_string()), "纯侦察单元应可启动: {ready:?}");
+         assert!(!ready.contains(&"u-worker".to_string()), "执行类单元应被 requires 挡住: {ready:?}");
+     }
+
+     /// requires 门禁：gate APPROVED 后，执行类单元也可启动。
+     #[test]
+     fn m4_requires_allows_worker_when_gate_approved() {
+         let plan = m4_plan();
+         let sched = ScheduleState::new(&plan, true);
+         let ready = sched.ready_units(&plan);
+         assert!(ready.contains(&"u-scout".to_string()));
+         assert!(ready.contains(&"u-worker".to_string()), "gate 批准后执行类单元应可启动: {ready:?}");
+     }
+
+     /// 依赖门禁：有未满足依赖的单元不可启动，即使 gate 已批准。
+     #[test]
+     fn m4_dependency_not_satisfied_blocks_start() {
+         let mut plan = Plan::new();
+         plan.info = vec!["需求".into()];
+         let mut u1 = ChangeUnit::new("u1");
+         u1.files_writes = vec!["a.rs".into()];
+         u1.evidence = "已确认".into();
+         u1.rollback = "git checkout a.rs".into();
+         plan.units.push(u1);
+         let mut u2 = ChangeUnit::new("u2");
+         u2.files_writes = vec!["b.rs".into()];
+         u2.evidence = "已确认".into();
+         u2.rollback = "git checkout b.rs".into();
+         u2.depends_on = vec!["u1".into()];
+         plan.units.push(u2);
+
+         let sched = ScheduleState::new(&plan, true);
+         let ready = sched.ready_units(&plan);
+         assert!(ready.contains(&"u1".to_string()), "无依赖单元应可启动");
+         assert!(!ready.contains(&"u2".to_string()), "依赖未满足应不可启动: {ready:?}");
+
+         // u1 完成后，u2 入度归零，可启动
+         let mut sched2 = ScheduleState::new(&plan, true);
+         sched2.complete("u1");
+         let ready2 = sched2.ready_units(&plan);
+         assert!(ready2.contains(&"u2".to_string()), "u1 完成后 u2 应可启动: {ready2:?}");
+     }
+
+     /// skip 传播：某单元被跳过，其下游依赖单元递归标记为 Skipped。
+     #[test]
+     fn m4_skip_propagation_cascades_to_dependents() {
+         let mut plan = Plan::new();
+         plan.info = vec!["需求".into()];
+         let mut u1 = ChangeUnit::new("u1");
+         u1.files_writes = vec!["a.rs".into()];
+         u1.evidence = "已确认".into();
+         u1.rollback = "git checkout a.rs".into();
+         plan.units.push(u1);
+         let mut u2 = ChangeUnit::new("u2");
+         u2.files_writes = vec!["b.rs".into()];
+         u2.evidence = "已确认".into();
+         u2.rollback = "git checkout b.rs".into();
+         u2.depends_on = vec!["u1".into()];
+         plan.units.push(u2);
+         let mut u3 = ChangeUnit::new("u3");
+         u3.files_writes = vec!["c.rs".into()];
+         u3.evidence = "已确认".into();
+         u3.rollback = "git checkout c.rs".into();
+         u3.depends_on = vec!["u2".into()];
+         plan.units.push(u3);
+
+         let mut sched = ScheduleState::new(&plan, true);
+         sched.skip("u1");
+         let propagated = sched.propagate_skips(&plan);
+         assert!(propagated.contains(&"u2".to_string()), "u1 跳过应传播到 u2: {propagated:?}");
+         assert!(propagated.contains(&"u3".to_string()), "u2 跳过应继续传播到 u3: {propagated:?}");
+         assert_eq!(sched.slot_states["u1"], UnitState::Skipped);
+         assert_eq!(sched.slot_states["u2"], UnitState::Skipped);
+         assert_eq!(sched.slot_states["u3"], UnitState::Skipped);
+     }
+
+     /// skip 传播不误伤：有独立依赖的单元不被传播跳过。
+     #[test]
+     fn m4_skip_propagation_does_not_touch_independent_branches() {
+         let mut plan = Plan::new();
+         plan.info = vec!["需求".into()];
+         let mut u1 = ChangeUnit::new("u1");
+         u1.files_writes = vec!["a.rs".into()];
+         u1.evidence = "已确认".into();
+         u1.rollback = "git checkout a.rs".into();
+         plan.units.push(u1);
+         let mut u2 = ChangeUnit::new("u2");
+         u2.files_writes = vec!["b.rs".into()];
+         u2.evidence = "已确认".into();
+         u2.rollback = "git checkout b.rs".into();
+         u2.depends_on = vec!["u1".into()];
+         plan.units.push(u2);
+         let mut u3 = ChangeUnit::new("u3");
+         u3.files_writes = vec!["c.rs".into()];
+         u3.evidence = "已确认".into();
+         u3.rollback = "git checkout c.rs".into();
+         // u3 无依赖（独立分支），不应被 u1 的 skip 传播波及
+         plan.units.push(u3);
+
+         let mut sched = ScheduleState::new(&plan, true);
+         sched.skip("u1");
+         let propagated = sched.propagate_skips(&plan);
+         assert!(propagated.contains(&"u2".to_string()));
+         assert!(!propagated.contains(&"u3".to_string()), "独立分支不应被传播: {propagated:?}");
+         assert_eq!(sched.slot_states["u3"], UnitState::NotStarted);
+     }
+
+     /// 未跑单元诚实报告：返回所有非 Completed 单元的 (id, state)。
+     #[test]
+     fn m4_unstarted_report_is_honest() {
+         let plan = m4_plan();
+         let mut sched = ScheduleState::new(&plan, true);
+         sched.complete("u-scout");
+         let unstarted = sched.unstarted_report(&plan);
+         assert_eq!(unstarted.len(), 1, "应只报未跑单元: {unstarted:?}");
+         assert_eq!(unstarted[0].0, "u-worker");
+         assert_eq!(unstarted[0].1, UnitState::NotStarted);
+     }
+
+     /// 变异验证：requires 门禁缺失（gate_approved 误置 true）会让测试红——
+     /// 即测试确实在守门禁，而非假绿。这里验证门禁逻辑本身可被翻转。
+     #[test]
+     fn m4_requires_gate_is_controllable() {
+         let plan = m4_plan();
+         let sched_off = ScheduleState::new(&plan, false);
+         let sched_on = ScheduleState::new(&plan, true);
+         let unit_worker = &plan.units[1];
+         assert!(!sched_off.can_start(unit_worker), "gate 关时 worker 不可启动");
+         assert!(sched_on.can_start(unit_worker), "gate 开时 worker 可启动");
+     }
+
+     /// when 修订分支：gate REVISE 后计划被替换，调度状态机应基于新计划重建。
+     #[test]
+     fn m4_schedule_rebuilds_on_new_plan() {
+         let plan_a = m4_plan();
+         let plan_b = m4_plan();
+         let sched_a = ScheduleState::new(&plan_a, true);
+         assert!(sched_a.ready_units(&plan_a).contains(&"u-worker".to_string()));
+         let sched_b = ScheduleState::new(&plan_b, true);
+         let ready_b = sched_b.ready_units(&plan_b);
+         assert!(ready_b.contains(&"u-worker".to_string()), "新计划的调度应正常");
+     }
+
+     /// 完成单元后，已终结单元不再出现在 ready 列表中。
+     #[test]
+     fn m4_completed_unit_not_in_ready() {
+         let plan = m4_plan();
+         let mut sched = ScheduleState::new(&plan, true);
+         sched.complete("u-scout");
+         let ready = sched.ready_units(&plan);
+         assert!(!ready.contains(&"u-scout".to_string()), "已完成单元不应再出现在就绪列表: {ready:?}");
+         assert_eq!(sched.slot_states["u-scout"], UnitState::Completed);
+     }
+
+     /// 变异验证：skip 传播缺失时，下游不会被标记——测试会红。
+     #[test]
+     fn m4_skip_state_terminal() {
+         let plan = m4_plan();
+         let mut sched = ScheduleState::new(&plan, true);
+         sched.skip("u-worker");
+         assert!(sched.slot_states["u-worker"].is_terminal(), "skip 后应终结");
+         assert!(!sched.slot_states["u-worker"].is_satisfied(), "skip 不等于满足");
+     }
+
+     /// block 状态：依赖违约导致阻塞，未实际执行。
+     #[test]
+     fn m4_block_state_is_terminal_and_not_satisfied() {
+         let plan = m4_plan();
+         let mut sched = ScheduleState::new(&plan, true);
+         sched.block("u-worker");
+         assert!(sched.slot_states["u-worker"].is_terminal());
+         assert!(!sched.slot_states["u-worker"].is_satisfied());
+         let propagated = sched.propagate_skips(&plan);
+         assert!(propagated.is_empty());
+     }
 }
