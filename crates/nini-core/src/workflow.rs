@@ -151,7 +151,7 @@ pub enum WorkflowTier {
     /// 极简档：显式标注「根因明确」时走。
     ///
     /// 跳过 scout（调研）、gate 模型审方向，仅保留确定性内核结构校验。
-    /// **边界标注「需人工确认」**（§2.1.1 不臆造边界）：调用方必须在
+    /// **边界由显式信号界定**（§2.1.1 不臆造边界）：调用方必须在
     /// 需求中显式给出「根因明确」信号，路由函数不靠猜测触发 minimal。
     ///
     /// 路径：planner → gate(仅确定性内核) → worker → verifier → report
@@ -178,7 +178,8 @@ impl WorkflowTier {
     ///
     /// minimal 档保留确定性内核结构校验，但不做模型方向审查——
     /// 这是极短路径的核心（省一次模型调用），代价是方向正确性
-    /// 依赖「根因明确」的显式前提，报告中标注「需人工确认」。
+    /// 依赖「根因明确」的显式前提——据用户决策（A2，无人值守）：根因明确 +
+    /// 判定准确（显式信号触发路由 + 计划过确定性内核结构校验）即自动执行，无需人工确认。
     pub fn skip_gate_model_review(self) -> bool {
         matches!(self, WorkflowTier::Minimal)
     }
@@ -960,7 +961,8 @@ impl WorkflowEngine {
         // 4b. gate 模型审方向（minimal 档跳过，仅保留确定性内核结构校验）。
         //
         // minimal 档靠「根因明确」的显式信号触发（§2.1.1 不臆造边界），
-        // 代价是方向正确性依赖该前提——报告中标注「需人工确认」。
+        // 代价是方向正确性依赖该前提——据用户决策（A2，无人值守）：根因明确 +
+        // 判定准确即自动执行，无需人工确认。
         let mut minimal_gate_skipped = false;
         if !self.config.tier.skip_gate_model_review() {
             let gate_provider = providers.gate.clone();
@@ -1039,7 +1041,7 @@ impl WorkflowEngine {
                 }
             }
         } else {
-            // minimal 档跳过 gate 模型审，标注需人工确认
+            // minimal 档跳过 gate 模型审（判定准确依赖显式信号 + 确定性内核，自动执行）
             minimal_gate_skipped = true;
         }
 
@@ -1083,7 +1085,7 @@ impl WorkflowEngine {
             return WorkflowResult::Failed("无法写验证文件".into());
         }
 
-        // 7. report（minimal 档跳过 gate 模型审时，在报告中标注需人工确认）。
+        // 7. report（minimal 档跳过 gate 模型审时，报告中说明自动执行判据）。
         self.write_report(&task_dir, requirement, &plan, &verify_out.text, minimal_gate_skipped);
         WorkflowResult::Completed(format!(
             "任务 `{task_id}` 已完成，交付物在 {}",
@@ -1106,8 +1108,10 @@ impl WorkflowEngine {
             .map(|s| s.as_str())
             .collect();
         let gate_note = if minimal_gate_skipped {
-            "minimal 档跳过 gate 模型审方向（仅确定性内核结构校验），方向正确性依赖"
-                .to_string() + "「根因明确」的显式前提，**需人工确认**。\n"
+            "minimal 档跳过 gate 模型审方向（仅确定性内核结构校验），依据用户决策（A2，无人值守）：
+\
+              根因明确 + 判定准确（显式信号触发路由 + 计划过确定性内核结构校验）即自动执行，无需人工确认。\n"
+                .to_string()
         } else {
             "".to_string()
         };
@@ -3529,7 +3533,7 @@ mod tests {
 
      // ── M5 极短路径路由 + 三档工作流变体测试 ──────────────────────────
      // 覆盖：route_workflow 各信号命中、默认、tier；变体配置；
-     // 预算分层；minimal 跳过 gate 模型审 + 报告标注需人工确认。
+     // 预算分层；minimal 跳过 gate 模型审 + 报告说明自动执行判据。
 
      /// 路由：默认（无任何信号）→ Standard。
      #[test]
@@ -3701,11 +3705,11 @@ mod tests {
              "minimal 应跳过 scout，不产出 facts.md"
          );
 
-         // 报告应标注「需人工确认」（minimal 跳过 gate 模型审的代价）
+         // 报告应说明自动执行判据（用户决策 A2：根因明确 + 判定准确即自动执行，无需人工确认）
          let report = std::fs::read_to_string(work_dir.join("t-min/report.md")).unwrap();
          assert!(
-             report.contains("需人工确认"),
-             "minimal 档报告应标注需人工确认: {report}"
+             report.contains("无需人工确认"),
+             "minimal 档报告应说明无需人工确认的自动执行判据: {report}"
          );
          assert!(
              report.contains("跳过 gate 模型审"),
