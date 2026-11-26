@@ -176,6 +176,8 @@ pub struct BudgetLimits {
     pub max_total_tokens: u32,
     /// 触发并行执行的最小单元数（低于此数一律串行）。
     pub parallel_threshold: usize,
+    /// 工作流墙钟时间上限（秒），0 表示不限时。
+    pub max_wall_clock_s: u64,
 }
 
 impl Default for BudgetLimits {
@@ -184,6 +186,7 @@ impl Default for BudgetLimits {
             max_total_turns: 2000,
             max_total_tokens: 2_000_000,
             parallel_threshold: 3,
+            max_wall_clock_s: 0,
         }
     }
 }
