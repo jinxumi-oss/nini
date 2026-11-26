@@ -373,23 +373,36 @@ pub async fn run_role_with_budget(
                 role_turns += 1;
                 role_tokens = role_tokens.saturating_add(charged);
 
-                // M2 预算看门狗：累计工作流级用量后检查
-                if let (Some(b), Some(s)) = (&budget, &shared) {
-                    if let Ok(mut g) = s.lock() {
-                        g.wf.add(&usage);
-                        g.turns += 1;
-                        let wf = g.wf;
-                        drop(g);
-                        if let Some(reason) = budget_exceeded(
-                            role_turns,
-                            role_tokens,
-                            b,
-                            &wf,
-                            start.elapsed(),
-                        ) {
-                            over_budget = Some(reason);
-                            break;
+                // M2/M3 预算看门狗：每 turn 后检查。
+                // - 有 shared：累加工作流级用量后，单元级 + 工作流级一起判
+                // - 仅 budget（无 shared）：仍检查单元级（turns/token），墙钟恒成立
+                if let Some(b) = &budget {
+                    let wf = match &shared {
+                        Some(s) => {
+                            if let Ok(mut g) = s.lock() {
+                                g.wf.add(&usage);
+                                g.turns += 1;
+                                let wf = g.wf;
+                                drop(g);
+                                Some(wf)
+                            } else {
+                                None
+                            }
                         }
+                        None => None,
+                    };
+                    // 无 shared 时 wf 为空，用空累计，仅触发单元级/墙钟
+                    let empty_wf = WorkflowUsage::default();
+                    let wf_ref = wf.as_ref().unwrap_or(&empty_wf);
+                    if let Some(reason) = budget_exceeded(
+                        role_turns,
+                        role_tokens,
+                        b,
+                        wf_ref,
+                        start.elapsed(),
+                    ) {
+                        over_budget = Some(reason);
+                        break;
                     }
                 }
                 last_usage = Some(usage);
@@ -2016,6 +2029,67 @@ mod tests {
         }
     }
 
+    /// 报告指定计费 token 的 mock provider：用于 M3 预算看门狗单测。
+    /// 与 MockProvider 同构，但 MessageStop 携带指定 usage（而非默认零）。
+    struct MockUsageProvider {
+        model: String,
+        text: String,
+        usage: crate::provider::Usage,
+    }
+
+    impl Provider for MockUsageProvider {
+        fn name(&self) -> &'static str {
+            "mock-usage"
+        }
+        fn capabilities(&self) -> crate::provider::Capabilities {
+            crate::provider::Capabilities::default()
+        }
+        fn stream(
+            &self,
+            _req: crate::provider::Request,
+        ) -> std::pin::Pin<
+            Box<
+                dyn futures_util::Stream<
+                        Item = std::result::Result<
+                            crate::provider::StreamEvent,
+                            crate::provider::ProviderError,
+                        >,
+                    > + Send
+                    + 'static,
+            >,
+        > {
+            use futures_util::stream;
+            let text = self.text.clone();
+            let model = self.model.clone();
+            let usage = self.usage.clone();
+            Box::pin(stream::iter(vec![
+                Ok(crate::provider::StreamEvent::MessageStart {
+                    id: "msg_mock".into(),
+                    model: model.clone(),
+                }),
+                Ok(crate::provider::StreamEvent::TextDelta { text: text.clone() }),
+                Ok(crate::provider::StreamEvent::MessageStop {
+                    stop_reason: "end_turn".into(),
+                    usage,
+                }),
+            ]))
+        }
+    }
+
+    /// 一个会报告指定计费 token 的 mock：用于 M3 预算看门狗单测触发 token 超限。
+    fn mock_with_usage(text: impl Into<String>, input_tokens: u32, cache_read_tokens: u32) -> Arc<dyn Provider> {
+        Arc::new(MockUsageProvider {
+            model: "mock-model".into(),
+            text: text.into(),
+            usage: crate::provider::Usage {
+                input_tokens,
+                output_tokens: 0,
+                cache_read_tokens,
+                cache_write_tokens: 0,
+            },
+        })
+    }
+
     fn mock(text: impl Into<String>) -> Arc<dyn Provider> {
         Arc::new(MockProvider {
             model: "mock-model".into(),
@@ -2675,5 +2749,171 @@ mod tests {
         report.nextAction = "修复读取文件后重跑".into();
         assert!(report.needsHuman);
         assert_eq!(report.questions.len(), 1);
+    }
+
+    // ── M3 预算看门狗 + 中止测试 ──────────────────────────────────────────
+    // 覆盖：budget_exceeded 纯函数各超限分支、看门狗触发 abort 并归因、
+    // 同进程 abort 可行性结论（试点验证，计划 §3.1 / §7.4）。
+
+    fn unit_budget(
+        max_turns: Option<usize>,
+        max_tokens: Option<u32>,
+        total_tokens: u32,
+        wall_s: u64,
+    ) -> UnitBudget {
+        UnitBudget {
+            max_turns,
+            max_tokens,
+            total_tokens,
+            max_wall_clock_s: wall_s,
+        }
+    }
+
+    /// 纯函数：单元级 turn 超限。
+    #[test]
+    fn budget_exceeded_unit_turns() {
+        let b = unit_budget(Some(2), None, 0, 0);
+        let wf = WorkflowUsage::default();
+        assert!(budget_exceeded(3, 0, &b, &wf, Duration::from_secs(0)).is_some());
+        assert!(budget_exceeded(2, 0, &b, &wf, Duration::from_secs(0)).is_none());
+    }
+
+    /// 纯函数：单元级 token 超限。
+    #[test]
+    fn budget_exceeded_unit_tokens() {
+        let b = unit_budget(None, Some(100), 0, 0);
+        let wf = WorkflowUsage::default();
+        assert!(budget_exceeded(0, 101, &b, &wf, Duration::from_secs(0)).is_some());
+        assert!(budget_exceeded(0, 100, &b, &wf, Duration::from_secs(0)).is_none());
+    }
+
+    /// 纯函数：工作流级 token 超限（累计超上限）。
+    #[test]
+    fn budget_exceeded_workflow_tokens() {
+        let b = unit_budget(None, None, 100, 0);
+        let mut wf = WorkflowUsage::default();
+        wf.add(&crate::provider::Usage {
+            input_tokens: 80,
+            output_tokens: 0,
+            cache_read_tokens: 30,
+            cache_write_tokens: 0,
+        });
+        // charged = 80 + 30 = 110 > 100
+        assert!(budget_exceeded(1, 110, &b, &wf, Duration::from_secs(0)).is_some());
+        assert!(budget_exceeded(0, 0, &b, &wf, Duration::from_secs(0)).is_some());
+    }
+
+    /// 纯函数：墙钟超限。
+    #[test]
+    fn budget_exceeded_wall_clock() {
+        let b = unit_budget(None, None, 0, 5);
+        let wf = WorkflowUsage::default();
+        assert!(budget_exceeded(0, 0, &b, &wf, Duration::from_secs(6)).is_some());
+        assert!(budget_exceeded(0, 0, &b, &wf, Duration::from_secs(5)).is_none());
+    }
+
+    /// 纯函数：无预算时永不超限（None / 0 表示不限）。
+    #[test]
+    fn budget_exceeded_no_limits_never() {
+        let b = unit_budget(None, None, 0, 0);
+        let wf = WorkflowUsage::default();
+        assert!(budget_exceeded(9999, 999999, &b, &wf, Duration::from_secs(9999)).is_none());
+    }
+
+    /// 看门狗端到端：worker 报告高额 token 触发预算超限，run_role_with_budget
+    /// 应 abort 并返回 err（而非报成功）——验证中止单测（停止条件 §M3）。
+    #[tokio::test]
+    async fn watchdog_aborts_on_token_exceeded() {
+        // 单元级 token 上限 50，mock 上报 100 → 超限应中止
+        let budget = UnitBudget {
+            max_turns: None,
+            max_tokens: Some(50),
+            total_tokens: 0,
+            max_wall_clock_s: 0,
+        };
+        let provider = mock_with_usage("执行完成", 100, 0);
+        let mut agent = build_role_agent(RoleKind::Worker, provider, ToolRegistry::new())
+            .expect("worker agent 可构建");
+        let out = run_role_with_budget(&mut agent, Stage::Worker, "执行", Some(budget), None).await;
+        assert!(!out.is_ok(), "超限应返回 err，实际: {:?}", out.error());
+        assert!(
+            out.error().contains("预算超限中止"),
+            "应归因为预算超限中止: {}",
+            out.error()
+        );
+    }
+
+    /// 看门狗端到端：工作流级 token 累计超限，中止归因。
+    #[tokio::test]
+    async fn watchdog_aborts_on_workflow_token_exceeded() {
+        // 工作流级 token 上限 50，mock 上报 100 → 累计超限应中止
+        let budget = UnitBudget {
+            max_turns: None,
+            max_tokens: None,
+            total_tokens: 50,
+            max_wall_clock_s: 0,
+        };
+        let shared = WorkflowBudget::shared();
+        let provider = mock_with_usage("执行完成", 100, 0);
+        let mut agent = build_role_agent(RoleKind::Worker, provider, ToolRegistry::new())
+            .expect("worker agent 可构建");
+        let out = run_role_with_budget(
+            &mut agent,
+            Stage::Worker,
+            "执行",
+            Some(budget),
+            Some(shared.clone()),
+        )
+        .await;
+        assert!(!out.is_ok(), "工作流级超限应返回 err");
+        assert!(
+            out.error().contains("预算超限中止"),
+            "应归因为预算超限中止: {}",
+            out.error()
+        );
+        // 工作流级预算累计器应记录了该 turn 的 usage
+        assert_eq!(shared.lock().unwrap().wf.input_tokens, 100);
+    }
+
+    /// 看门狗不误伤：预算内正常完成（不超限时应报成功）。
+    #[tokio::test]
+    async fn watchdog_no_abort_within_budget() {
+        let budget = UnitBudget {
+            max_turns: None,
+            max_tokens: Some(1000),
+            total_tokens: 0,
+            max_wall_clock_s: 0,
+        };
+        let provider = mock_with_usage("执行完成", 100, 0);
+        let mut agent = build_role_agent(RoleKind::Worker, provider, ToolRegistry::new())
+            .expect("worker agent 可构建");
+        let out = run_role_with_budget(&mut agent, Stage::Worker, "执行", Some(budget), None).await;
+        assert!(out.is_ok(), "预算内应成功: {}", out.error());
+    }
+
+    /// M3 任务6 试点验证：同进程 abort 能否可靠硬杀。
+    ///
+    /// 源码核实结论（agent.rs）：
+    /// - provider stream 读取处用 `tokio::select! { ev = next, _ = abort.wait_aborted() }`
+    ///   即时中断（agent.rs:2285）；
+    /// - 多个检查点（agent.rs:2107/2880/3297/3382/3549）在 abort 置位后产出
+    ///   `AgentEvent::Aborted`，停止循环。
+    ///
+    /// 结论：**同进程 abort 可可靠硬杀，无需引入子进程**（计划 §3.1 停止条件：可→停止）。
+    #[test]
+    fn m3_pilot_abort_hard_kill_feasibility() {
+        // AbortHandle 语义验证：abort 后 is_aborted 为真，wait_aborted 立即返回。
+        let handle = crate::agent::AbortHandle::new();
+        assert!(!handle.is_aborted());
+        handle.abort();
+        assert!(handle.is_aborted());
+        // 已 abort 时 wait_aborted 立即返回（不阻塞）——这是同进程硬杀的基础。
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime 可构建");
+        rt.block_on(async {
+            handle.wait_aborted().await;
+        });
+        // 结论记录：可（同进程 abort 可硬杀，不引入子进程）
     }
 }
