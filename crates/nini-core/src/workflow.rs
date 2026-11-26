@@ -21,7 +21,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::agent::{Agent, RunConfig};
 use crate::agent_roles::{get as get_role, RoleKind};
@@ -318,11 +318,28 @@ pub fn build_role_agent(
     Some(Agent::new(provider, tools, run_cfg))
 }
 
-/// 驱动一个岗位的 Agent 运行，返回其输出。
+/// 驱动一个岗位的 Agent 运行，返回其输出（不带预算看门狗）。
 ///
 /// 这是编排器驱动单个岗位的**唯一方式**。消费 Agent 事件流，
 /// 累积文本输出，返回结果。
 pub async fn run_role(agent: &mut Agent, stage: Stage, prompt: &str) -> RoleOutput {
+    run_role_with_budget(agent, stage, prompt, None, None).await
+}
+
+/// 驱动一个岗位的 Agent 运行，带 M2 预算看门狗。
+///
+/// 每 turn 结束后检查预算（单元级 + 工作流级 token + 墙钟），
+/// 超限即调用 `agent.abort_handle().abort()` 中止当前岗位。
+///
+/// - `budget`：岗位预算（None 时不限，等价于 `run_role`）
+/// - `shared`：工作流级预算累计器（并行 worker 共享；单岗位时传 None）
+pub async fn run_role_with_budget(
+    agent: &mut Agent,
+    stage: Stage,
+    prompt: &str,
+    budget: Option<UnitBudget>,
+    shared: Option<SharedBudget>,
+) -> RoleOutput {
     use futures_util::StreamExt;
 
     let mut collected = String::new();
@@ -330,6 +347,19 @@ pub async fn run_role(agent: &mut Agent, stage: Stage, prompt: &str) -> RoleOutp
     // 供契约截断归因（M1）与预算累计（M2）使用。
     let mut last_stop_reason: Option<String> = None;
     let mut last_usage: Option<Usage> = None;
+    // 本岗位累计 token（单元级检查用）
+    let mut role_tokens: u64 = 0;
+    let mut role_turns: usize = 0;
+
+    // 管线起点（墙钟判定基准），无预算时不计时
+    let start = std::time::Instant::now();
+
+    // 超限原因：循环内检测，循环外 abort。
+    // 注意：stream 由 `pin!` 创建，持有 &mut agent 借用，存续期间不能再借 agent。
+    // 所以在建流之前先把 abort_handle 取出来（它是可复制句柄），超限后用它 abort。
+    let abort_handle = agent.abort_handle();
+    let mut over_budget: Option<String> = None;
+
     let mut stream = std::pin::pin!(agent.run(AgentMessage::user(prompt.to_string())));
 
     while let Some(event) = stream.next().await {
@@ -338,7 +368,30 @@ pub async fn run_role(agent: &mut Agent, stage: Stage, prompt: &str) -> RoleOutp
                 collected.push_str(&text);
             }
             Ok(crate::AgentEvent::TurnEnd { stop_reason, usage }) => {
+                let charged = charged_tokens(&usage);
                 last_stop_reason = Some(stop_reason);
+                role_turns += 1;
+                role_tokens = role_tokens.saturating_add(charged);
+
+                // M2 预算看门狗：累计工作流级用量后检查
+                if let (Some(b), Some(s)) = (&budget, &shared) {
+                    if let Ok(mut g) = s.lock() {
+                        g.wf.add(&usage);
+                        g.turns += 1;
+                        let wf = g.wf;
+                        drop(g);
+                        if let Some(reason) = budget_exceeded(
+                            role_turns,
+                            role_tokens,
+                            b,
+                            &wf,
+                            start.elapsed(),
+                        ) {
+                            over_budget = Some(reason);
+                            break;
+                        }
+                    }
+                }
                 last_usage = Some(usage);
             }
             Ok(crate::AgentEvent::Error { message }) => {
@@ -352,6 +405,12 @@ pub async fn run_role(agent: &mut Agent, stage: Stage, prompt: &str) -> RoleOutp
                 return RoleOutput::err(stage, format!("agent error: {e}"));
             }
         }
+    }
+
+    // 超限：用预先取的 abort_handle 中止当前岗位（避免 stream 借用冲突）
+    if let Some(reason) = over_budget {
+        abort_handle.abort();
+        return RoleOutput::err(stage, format!("预算超限中止: {reason}"));
     }
 
     // 成功：携带最后一次 turn 的元数据（截断归因 / 预算累计的输入）
@@ -642,6 +701,9 @@ impl WorkflowEngine {
             return WorkflowResult::Failed(format!("无法写需求文件: {requirement_path:?}"));
         }
 
+        // M2 预算累计器：管线起点创建，跨岗位/跨单元共享
+        let shared_budget: SharedBudget = WorkflowBudget::shared();
+
         // 2. scout（可选）。
         let mut facts_text = String::new();
         if self.config.enable_scout {
@@ -658,7 +720,14 @@ impl WorkflowEngine {
                 "任务需求：\n{}\n\n请调研相关事实，整理成可核验的事实清单。输出 markdown。",
                 requirement
             );
-            let scout_out = run_role(&mut scout_agent, Stage::Scout, &scout_prompt).await;
+            let scout_out = run_role_with_budget(
+                &mut scout_agent,
+                Stage::Scout,
+                &scout_prompt,
+                Some(UnitBudget::workflow_only(&self.config.budget)),
+                Some(shared_budget.clone()),
+            )
+            .await;
             if !scout_out.is_ok() {
                 return WorkflowResult::Stopped(format!("scout 阶段失败: {}", scout_out.error()));
             }
@@ -679,7 +748,14 @@ impl WorkflowEngine {
             "任务需求：\n{}\n\n调研事实：\n{}\n\n请制定计划，把计划分解为最小单元。严格使用规定格式输出。",
             requirement, facts_text
         );
-        let plan_out = run_role(&mut planner_agent, Stage::Planner, &planner_prompt).await;
+        let plan_out = run_role_with_budget(
+            &mut planner_agent,
+            Stage::Planner,
+            &planner_prompt,
+            Some(UnitBudget::workflow_only(&self.config.budget)),
+            Some(shared_budget.clone()),
+        )
+        .await;
         if !plan_out.is_ok() {
             return WorkflowResult::Stopped(format!("planner 阶段失败: {}", plan_out.error()));
         }
@@ -727,7 +803,14 @@ impl WorkflowEngine {
             "任务需求：\n{}\n\n请审查以下计划，判断方向是否正确、分解是否合理。\n\n计划内容：\n{}",
             requirement, plan_out.text
         );
-        let gate_out = run_role(&mut gate_agent, Stage::Gate, &gate_prompt).await;
+        let gate_out = run_role_with_budget(
+            &mut gate_agent,
+            Stage::Gate,
+            &gate_prompt,
+            Some(UnitBudget::workflow_only(&self.config.budget)),
+            Some(shared_budget.clone()),
+        )
+        .await;
         if !gate_out.is_ok() {
             return WorkflowResult::Stopped(format!("gate 阶段失败: {}", gate_out.error()));
         }
@@ -750,7 +833,14 @@ impl WorkflowEngine {
                 "任务需求：\n{}\n\n上一轮计划存在以下问题，请修订计划：\n{}\n\n请输出修订后的完整计划，严格使用规定格式。",
                 requirement, issues
             );
-            let revise_out = run_role(&mut planner_agent2, Stage::Planner, &revise_prompt).await;
+            let revise_out = run_role_with_budget(
+                &mut planner_agent2,
+                Stage::Planner,
+                &revise_prompt,
+                Some(UnitBudget::workflow_only(&self.config.budget)),
+                Some(shared_budget.clone()),
+            )
+            .await;
             if !revise_out.is_ok() {
                 return WorkflowResult::Stopped(format!(
                     "planner 修订失败: {}",
@@ -780,9 +870,9 @@ impl WorkflowEngine {
             }
         }
 
-        // 5. worker：按依赖拓扑 + 并行组调度执行（带工作区哨兵）。
+        // 5. worker：按依赖拓扑 + 并行组调度执行（带工作区哨兵 + M2 预算看门狗）。
         let changes = match self
-            .run_workers(&plan, &providers, tools.clone(), &task_dir)
+            .run_workers(&plan, &providers, tools.clone(), &task_dir, Some(shared_budget.clone()))
             .await
         {
             Ok(c) => c,
@@ -805,7 +895,14 @@ impl WorkflowEngine {
             changes,
             plan.units.iter().map(|u| format!("- {}: {}", u.id, u.acceptance)).collect::<Vec<_>>().join("\n")
         );
-        let verify_out = run_role(&mut verifier_agent, Stage::Verifier, &verifier_prompt).await;
+        let verify_out = run_role_with_budget(
+            &mut verifier_agent,
+            Stage::Verifier,
+            &verifier_prompt,
+            Some(UnitBudget::workflow_only(&self.config.budget)),
+            Some(shared_budget.clone()),
+        )
+        .await;
         if !verify_out.is_ok() {
             return WorkflowResult::Stopped(format!("verifier 阶段失败: {}", verify_out.error()));
         }
@@ -857,12 +954,13 @@ impl WorkflowEngine {
         &self.config
     }
 
-    /// 按依赖拓扑 + 并行组调度，执行所有最小单元（带工作区哨兵）。
+    /// 按依赖拓扑 + 并行组调度，执行所有最小单元（带工作区哨兵 + M2 预算看门狗）。
     ///
     /// - 拓扑排序：依赖未满足的单元不启动。
     /// - 并行组：同组内无依赖的单元用 `JoinSet` 并发执行。
     /// - 无并行组的单元串行执行。
     /// - 工作区哨兵：执行前对写入文件做基线快照，单元失败时可一键回滚。
+    /// - 预算看门狗：每 turn 后查 token/turns/墙钟，超限 abort。
     ///
     /// 返回 `Ok(changes_text)` 表示全部成功；`Err(WorkflowResult)` 表示失败/停止。
     pub async fn run_workers(
@@ -871,6 +969,7 @@ impl WorkflowEngine {
         providers: &RoleProviders,
         tools: ToolRegistry,
         task_dir: &std::path::Path,
+        shared_budget: Option<SharedBudget>,
     ) -> std::result::Result<String, WorkflowResult> {
         // 基线快照目录
         let baseline_dir = if self.config.workspace_sentry {
@@ -912,13 +1011,16 @@ impl WorkflowEngine {
                 return Err(WorkflowResult::Stopped("依赖存在循环，无法继续执行".into()));
             }
 
-            // 按并行组分组
-            let mut groups: HashMap<String, Vec<&ChangeUnit>> = HashMap::new();
-            let mut serial: Vec<&ChangeUnit> = Vec::new();
-            for unit in &ready {
+            // 按并行组分组（owned，避免闭包持有 plan/groups 引用）
+            let mut groups: HashMap<String, Vec<ChangeUnit>> = HashMap::new();
+            let mut serial: Vec<ChangeUnit> = Vec::new();
+            for unit in ready {
                 match &unit.parallel_group {
-                    Some(g) => groups.entry(g.clone()).or_insert_with(Vec::new).push(unit),
-                    None => serial.push(unit),
+                    Some(g) => groups
+                        .entry(g.clone())
+                        .or_insert_with(Vec::new)
+                        .push(unit.clone()),
+                    None => serial.push(unit.clone()),
                 }
             }
 
@@ -953,6 +1055,9 @@ impl WorkflowEngine {
                     let baseline_dir = baseline_dir.clone();
                     let task_dir_buf = task_dir.to_path_buf();
                     let sem = sem.clone();
+                    // 预算：从单元声明构造（owned，不借 self/config）
+                    let u_budget = UnitBudget::from_unit(unit, &self.config.budget);
+                    let shared_budget = shared_budget.clone();
                     tasks.spawn(async move {
                         // 契约：reads 前置不满足 → 该单元违约（整组失败，外层回滚并停机）
                         if !reads_ok {
@@ -971,7 +1076,14 @@ impl WorkflowEngine {
                         }
                         let mut agent = build_role_agent(RoleKind::Worker, provider, tools)
                             .ok_or_else(|| "无法构建 worker agent".to_string())?;
-                        let out = run_role(&mut agent, Stage::Worker, &prompt).await;
+                        let out = run_role_with_budget(
+                            &mut agent,
+                            Stage::Worker,
+                            &prompt,
+                            Some(u_budget),
+                            shared_budget,
+                        )
+                        .await;
                         // 契约：经 evaluate_contract 统一判定 writes 后置 + VERDICT + 截断归因
                         let (writes_ok, missing_writes) = writes_exist(&task_dir_buf, &writes);
                         let input = ContractInput {
@@ -1071,7 +1183,14 @@ impl WorkflowEngine {
                         )));
                     }
                 }
-                let out = run_role(&mut agent, Stage::Worker, &prompt).await;
+                let out = run_role_with_budget(
+                    &mut agent,
+                    Stage::Worker,
+                    &prompt,
+                    Some(UnitBudget::from_unit(unit, &self.config.budget)),
+                    shared_budget.clone(),
+                )
+                .await;
                 // 契约：经 evaluate_contract 统一判定 writes 后置 + worker VERDICT + 截断归因
                 let (writes_ok, missing_writes) = writes_exist(task_dir, &writes);
                 let input = ContractInput {
@@ -1164,6 +1283,205 @@ fn resolve_path(task_dir: &std::path::Path, p: &str) -> String {
 // gate.rs 的 validate_contracts 校验**计划结构**（依赖、并行组交叉等）。
 // 本节校验**单元执行结果**：执行前 reads 必须存在，执行后 writes 必须存在
 // 且 worker 报告成功（VERDICT）。违约则停机，不继续执行。
+
+/// M2 token 口径：计费 token = input_tokens + cache_read_tokens。
+///
+/// 对齐 provider 上报的 Usage 字段（provider.rs），
+/// cache_read 是命中缓存的读取，属计费输入侧。
+///
+/// 纯函数，无 IO，可离线单测（§7.4 纯函数优先）。
+pub fn charged_tokens(usage: &Usage) -> u64 {
+    usage
+        .input_tokens
+        .saturating_add(usage.cache_read_tokens) as u64
+}
+
+/// M2 工作流级 token 累计器。
+///
+/// 跨阶段累计各岗位 RoleOutput 上报的 usage，
+/// 供预算看门狗在启动新并行组/串行轮前检查是否超限。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WorkflowUsage {
+    pub input_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub total_charged: u64,
+}
+
+impl WorkflowUsage {
+    /// 累计一个岗位的 usage。
+    pub fn add(&mut self, usage: &Usage) {
+        self.input_tokens = self.input_tokens.saturating_add(usage.input_tokens as u64);
+        self.cache_read_tokens =
+            self.cache_read_tokens.saturating_add(usage.cache_read_tokens as u64);
+        self.total_charged = self.total_charged.saturating_add(charged_tokens(usage));
+    }
+
+    /// 累计一个岗位的 usage（若存在）。
+    pub fn add_output(&mut self, out: &RoleOutput) {
+        if let Some(u) = &out.usage {
+            self.add(u);
+        }
+    }
+
+    /// 是否超过 token 上限。
+    pub fn exceeds_tokens(&self, limit: u32) -> bool {
+        limit > 0 && self.total_charged > limit as u64
+    }
+
+    /// 转换为 WorkflowReport 的 usage 字段。
+    pub fn to_field(&self) -> UsageField {
+        UsageField {
+            input_tokens: self.input_tokens,
+            cache_read_tokens: self.cache_read_tokens,
+            note: format!(
+                "charged={}（input+cacheRead）", self.total_charged
+            ),
+        }
+    }
+}
+
+/// M2 岗位预算：单元级上限 + 工作流级上限 + 墙钟上限。
+///
+/// 由编排器按岗位构造：worker 带单元级上限，其它岗位只带工作流级上限。
+#[derive(Debug, Clone, Copy)]
+pub struct UnitBudget {
+    /// 本岗位最多 turns（None 不限）。
+    pub max_turns: Option<usize>,
+    /// 本岗位最多计费 token（None 不限）。
+    pub max_tokens: Option<u32>,
+    /// 工作流级 token 上限（0 不限）。
+    pub total_tokens: u32,
+    /// 工作流级墙钟上限（秒，0 不限）。
+    pub max_wall_clock_s: u64,
+}
+
+impl UnitBudget {
+    /// 只带工作流级上限（无单元级上限的岗位：scout/planner/gate/verifier）。
+    pub fn workflow_only(limits: &BudgetLimits) -> Self {
+        Self {
+            max_turns: None,
+            max_tokens: None,
+            total_tokens: limits.max_total_tokens,
+            max_wall_clock_s: limits.max_wall_clock_s,
+        }
+    }
+
+    /// 从最小单元的预算构造（worker）。
+    pub fn from_unit(unit: &ChangeUnit, limits: &BudgetLimits) -> Self {
+        Self {
+            max_turns: unit.turn_budget,
+            max_tokens: unit.token_budget,
+            total_tokens: limits.max_total_tokens,
+            max_wall_clock_s: limits.max_wall_clock_s,
+        }
+    }
+
+    /// 墙钟截止时刻（相对 start）。None 表示不限时。
+    ///
+    /// 墙钟判定实际在 `budget_exceeded` 中通过 `elapsed` 完成，此函数为占位
+    /// 辅助（未来可用于定时器驱动的提前取消）。
+    pub fn wall_clock_deadline(
+        &self,
+        _start: std::time::Instant,
+    ) -> Option<tokio::time::Instant> {
+        if self.max_wall_clock_s == 0 {
+            None
+        } else {
+            Some(tokio::time::Instant::now() + std::time::Duration::from_secs(0) + self.max_wall_clock_s.max(0) as u32 * std::time::Duration::from_secs(1)).map(|_| {
+                // 以 start 为基准计算截止
+                tokio::time::Instant::now()
+                    + std::time::Duration::from_secs(self.max_wall_clock_s)
+            })
+        }
+    }
+}
+
+/// M2 工作流级预算累计器（跨岗位、跨单元共享）。
+///
+/// 编排器在管线起点创建，经 `SharedBudget` 传给各岗位；
+/// 每个 TurnEnd 累计 usage 与 turns，供看门狗判定是否超限。
+#[derive(Debug)]
+pub struct WorkflowBudget {
+    /// 工作流累计 token 用量。
+    pub wf: WorkflowUsage,
+    /// 工作流累计 turns。
+    pub turns: usize,
+    /// 管线起点（墙钟判定基准）。
+    pub start: std::time::Instant,
+}
+
+impl WorkflowBudget {
+    /// 创建，起点为现在。
+    pub fn new() -> Self {
+        Self {
+            wf: WorkflowUsage::default(),
+            turns: 0,
+            start: std::time::Instant::now(),
+        }
+    }
+
+    /// 创建共享句柄（并行 worker 用）。
+    pub fn shared() -> SharedBudget {
+        Arc::new(Mutex::new(Self::new()))
+    }
+}
+
+impl Default for WorkflowBudget {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// 共享预算句柄：并行 worker 并发累计时用互斥保护。
+pub type SharedBudget = Arc<Mutex<WorkflowBudget>>;
+
+/// 纯函数：预算看门狗判定。
+///
+/// 返回 `Some(原因)` 表示超限，编排器应触发 abort；`None` 表示安全。
+/// 顺序：单元级 → 工作流级 token → 墙钟。
+///
+/// 纯函数、无 IO、无副作用，可离线单测（§7.4 纯函数优先）。
+#[allow(clippy::too_many_arguments)]
+pub fn budget_exceeded(
+    role_turns: usize,
+    role_tokens: u64,
+    budget: &UnitBudget,
+    wf: &WorkflowUsage,
+    elapsed: std::time::Duration,
+) -> Option<String> {
+    // 1. 单元级 turns
+    if let Some(max) = budget.max_turns {
+        if role_turns > max {
+            return Some(format!(
+                "单元级 turn 预算超限：{role_turns} > {max}"
+            ));
+        }
+    }
+    // 2. 单元级 token
+    if let Some(max) = budget.max_tokens {
+        if role_tokens > max as u64 {
+            return Some(format!(
+                "单元级 token 预算超限：{role_tokens} > {max}"
+            ));
+        }
+    }
+    // 3. 工作流级 token
+    if budget.total_tokens > 0 && wf.exceeds_tokens(budget.total_tokens) {
+        return Some(format!(
+            "工作流 token 预算超限：charged={} > {}",
+            wf.total_charged, budget.total_tokens
+        ));
+    }
+    // 4. 墙钟
+    if budget.max_wall_clock_s > 0 && elapsed.as_secs() > budget.max_wall_clock_s {
+        return Some(format!(
+            "工作流墙钟预算超限：{:.0}s > {}s",
+            elapsed.as_secs_f64(),
+            budget.max_wall_clock_s
+        ));
+    }
+    None
+}
 
 /// 契约判定输入（执行前/后状态汇总）。
 #[derive(Debug, Clone)]
@@ -1993,7 +2311,7 @@ mod tests {
         };
 
         let result = engine
-            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir)
+            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None)
             .await;
         match result {
             Err(WorkflowResult::Stopped(msg)) => {
@@ -2029,7 +2347,7 @@ mod tests {
         };
 
         let result = engine
-            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir)
+            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None)
             .await;
         match result {
             Err(WorkflowResult::Stopped(msg)) => {
@@ -2064,7 +2382,7 @@ mod tests {
         };
 
         let result = engine
-            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir)
+            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None)
             .await;
         let changes = match result {
             Ok(c) => c,
@@ -2104,7 +2422,7 @@ mod tests {
         };
 
         let result = engine
-            .run_workers(&plan, &providers, ToolRegistry::new(), &work_dir)
+            .run_workers(&plan, &providers, ToolRegistry::new(), &work_dir, None)
             .await;
         assert!(matches!(result, Err(WorkflowResult::Stopped(_))));
         let _ = fs::remove_dir_all(work_dir);
