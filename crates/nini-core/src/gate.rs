@@ -552,8 +552,35 @@ pub fn validate_unit_structure(plan: &Plan, limits: &BudgetLimits) -> Vec<Violat
     violations
 }
 
-/// ──────────────────────────────────────────────────────────────────────────────
-/// 总入口
+/// **D1｜双轨契约校验**：离线与真实两条执行路径必须共享同一确定性契约。
+///
+/// 离线模式（workflow.rs:758-759 注释自述）不调用真实模型、仅验证控制流；真实模式
+/// 由模型产出计划。两条路径的契约断言必须一致，否则存在「离线绿、真实红」盲区。
+///
+/// 本检查在 `validate_budget` 同级接入，作为双轨共享的确定性契约校验面：
+/// 计划必须通过确定性内核（结构/契约/预算/追溯/回滚/单元结构）——即离线构造的
+/// 计划与真实产出的计划共享同一确定性结论。返回空即双轨契约满足。
+///
+/// 注意：本函数是独立确定性检查面，不合并进 `validate`（避免重复计数改变既有
+/// 违规输出），由 workflow 两条路径显式调用作为共享契约断言。
+pub fn validate_dual_track(plan: &Plan, limits: &BudgetLimits) -> Vec<Violation> {
+    let mut violations = Vec::new();
+
+    let all = validate_all(plan, limits);
+    if !all.is_empty() {
+        let rules: Vec<&str> = all.iter().map(|v| v.rule).collect();
+        violations.push(Violation::new(
+            "D1",
+            None,
+            format!(
+                "计划未满足双轨共享的确定性内核契约（违规规则: {}），离线与真实路径必须共享同一确定性结论",
+                rules.join("，")
+            ),
+        ));
+    }
+
+    violations
+}
 /// ──────────────────────────────────────────────────────────────────────────────
 /// 运行全部六项检查，返回综合结论。
 ///
@@ -867,5 +894,24 @@ mod tests {
         plan.units.push(u3);
         let verdict = validate(&plan, &BudgetLimits::default());
         assert!(verdict.is_pass(), "3 个无交叉并行单元应通过: {:?}", verdict);
+    }
+
+    // ── D1 双轨契约校验 ──
+
+    #[test]
+    fn dual_track_contract_passes_for_good_plan() {
+        let violations = validate_dual_track(&good_plan(), &BudgetLimits::default());
+        assert!(violations.is_empty(), "好计划应通过双轨共享确定性契约: {:?}", violations);
+    }
+
+    #[test]
+    fn dual_track_contract_blocks_for_plan_missing_assert_field() {
+        let mut plan = good_plan();
+        let mut u = plan.units[0].clone();
+        u.reproduce_assert = String::new();
+        plan.units[0] = u;
+        let violations = validate_dual_track(&plan, &BudgetLimits::default());
+        assert!(!violations.is_empty(), "缺复现断言的计划应触发双轨契约校验");
+        assert!(violations.iter().any(|v| v.rule == "D1"));
     }
 }

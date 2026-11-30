@@ -82,6 +82,30 @@ head2 "构建"
 if cargo build -q 2>/dev/null; then ok "build (debug)"; else bad "build (debug)"; fi
 if cargo build -q --release 2>/dev/null; then ok "build (release)"; else bad "build (release)"; fi
 
+# --- 3b. 端到端（离线）：mock provider 驱动的 nini 侧 e2e 纳入快门禁
+# 只跑不依赖真 Pi 的脚本：e2e-tool-execution-cli（工具执行语义）与
+# e2e-long-task（长任务轮数交付，PI_BIN 置空只断言 nini 侧）。
+# 需要真 Pi 做 oracle 对照的脚本（tool-execution/parallel-tools/
+# models-json-provider）不进快门禁，留给 --full 手工跑。
+head2 "端到端（离线）"
+if ! python3 -c 'import aiohttp' >/dev/null 2>&1; then
+  skip "端到端（离线）（环境无 aiohttp，mock provider 不可用）"
+else
+  T0=$SECONDS
+  for s in e2e-tool-execution-cli.sh; do
+    if bash "scripts/$s" >/tmp/gate-e2e-$s.log 2>&1; then
+      ok "端到端 $s（$((SECONDS-T0))s）"
+    else
+      bad "端到端 $s" "$(tail -2 /tmp/gate-e2e-$s.log)"
+    fi
+  done
+  if env PI_BIN=/nonexistent bash scripts/e2e-long-task.sh >/tmp/gate-e2e-long.log 2>&1; then
+    ok "端到端 e2e-long-task（nini 侧，$((SECONDS-T0))s）"
+  else
+    bad "端到端 e2e-long-task" "$(tail -2 /tmp/gate-e2e-long.log)"
+  fi
+fi
+
 # 身份必须能自报来源（8c8a009d：CI 产物曾自称 unknown）
 if [[ $FULL -eq 1 ]]; then
   VER="$(./target/release/nini --version 2>&1 | head -1)"
