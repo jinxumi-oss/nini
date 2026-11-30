@@ -90,12 +90,7 @@ pub trait BashOperations: Send + Sync {
 pub struct DefaultBashOperations;
 
 impl BashOperations for DefaultBashOperations {
-    async fn exec(
-        &self,
-        cmd: &str,
-        cwd: &Path,
-        timeout_ms: u64,
-    ) -> io::Result<ExecOutcome> {
+    async fn exec(&self, cmd: &str, cwd: &Path, timeout_ms: u64) -> io::Result<ExecOutcome> {
         // v1.0 (P1-6): the child run is awaited on the runner's async
         // entry point, which runs the blocking wait on a background thread.
         // The returned `ExecOutcome` is byte-for-byte the same as before —
@@ -295,12 +290,7 @@ mod tests {
         canned_exit: Option<i32>,
     }
     impl BashOperations for MockBash {
-        async fn exec(
-            &self,
-            _cmd: &str,
-            _cwd: &Path,
-            _timeout_ms: u64,
-        ) -> io::Result<ExecOutcome> {
+        async fn exec(&self, _cmd: &str, _cwd: &Path, _timeout_ms: u64) -> io::Result<ExecOutcome> {
             Ok(ExecOutcome {
                 output: self.canned_output.clone(),
                 stderr: String::new(),
@@ -339,10 +329,7 @@ mod tests {
             canned_exit: Some(0),
         };
         let cwd = std::path::PathBuf::from("/tmp");
-        let outcome = mock
-            .exec("anything", &cwd, 1000)
-            .await
-            .expect("exec");
+        let outcome = mock.exec("anything", &cwd, 1000).await.expect("exec");
         assert_eq!(outcome.output, "mocked stdout\n");
         assert_eq!(outcome.exit_code, Some(0));
         assert!(outcome.ok);

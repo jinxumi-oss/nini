@@ -23,93 +23,15 @@ pub enum SessionError {
 }
 
 use chrono::{DateTime, Utc};
-pub use nini_core::entries::AgentMessage;
-use nini_core::CoreError;
+use nini_core::entries::ContentBlock as PiContentBlock;
+pub use nini_core::entries::{
+    AgentMessage, AssistantMessage, CustomMessage, StopReason, StringOrContentBlocks,
+    ToolResultMessage, UserMessage,
+};
+pub use nini_core::CoreError;
 pub use nini_core::SessionEntry;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-
-fn convert_to_pi_message(msg: nini_core::AgentMessage) -> nini_core::entries::AgentMessage {
-    use nini_core::entries::{
-        AssistantMessage, ContentBlock as PiContentBlock, StringOrContentBlocks, ToolResultMessage,
-        UserMessage,
-    };
-    // v0.7.1 — use the actual Assistant / ToolResult variants
-    // (previously this function mapped both to Pi::Custom which
-    // made Assistant messages indistinguishable from extension
-    // messages on reload).
-    match msg.role {
-        nini_core::Role::User => {
-            let blocks = provider_to_pi_blocks(msg.content);
-            nini_core::entries::AgentMessage::User(UserMessage {
-                content: StringOrContentBlocks::Blocks(blocks),
-                timestamp: msg.timestamp,
-            })
-        }
-        nini_core::Role::Assistant => {
-            let blocks = provider_to_pi_blocks(msg.content);
-            nini_core::entries::AgentMessage::Assistant(AssistantMessage {
-                content: blocks,
-                api: String::new(),
-                provider: String::new(),
-                model: String::new(),
-                usage: Default::default(),
-                stop_reason: nini_core::entries::StopReason::Stop,
-                error_message: None,
-                timestamp: msg.timestamp,
-            })
-        }
-        nini_core::Role::Tool => {
-            // Extract the tool_use_id from the FIRST ToolResult
-            // block (subsequent blocks in the same message would
-            // be unusual — the agent loop emits one block per
-            // tool call). The rest of the content goes into the
-            // entries::ToolResultMessage.content as a Vec<block>.
-            let mut tool_call_id = String::new();
-            let mut is_error = false;
-            let mut blocks: Vec<PiContentBlock> = Vec::new();
-            for b in msg.content {
-                match b {
-                    nini_core::ContentBlock::ToolResult {
-                        tool_use_id,
-                        content,
-                        is_error: err,
-                    } => {
-                        if tool_call_id.is_empty() {
-                            tool_call_id = tool_use_id;
-                        }
-                        is_error = err;
-                        blocks.push(PiContentBlock::Text { text: content });
-                    }
-                    other => blocks.push(provider_block_to_pi(other)),
-                }
-            }
-            nini_core::entries::AgentMessage::ToolResult(ToolResultMessage {
-                tool_call_id,
-                tool_name: String::new(),
-                content: blocks,
-                details: None,
-                usage: None,
-                is_error,
-                timestamp: msg.timestamp,
-            })
-        }
-        nini_core::Role::System => {
-            // System messages have no session-persistent
-            // representation in pi's wire format; collapse to
-            // User with display: false so the conversion is
-            // lossless at the data level.
-            let blocks = provider_to_pi_blocks(msg.content);
-            nini_core::entries::AgentMessage::Custom(nini_core::entries::CustomMessage {
-                custom_type: "system".into(),
-                content: StringOrContentBlocks::Blocks(blocks),
-                display: false,
-                details: None,
-                timestamp: msg.timestamp,
-            })
-        }
-    }
-}
 
 /// Convert provider ContentBlock list to entries ContentBlock list.
 /// Inverse of `nini_core::conversion::assistant_content_to_blocks`.
@@ -291,11 +213,82 @@ impl Session {
             Some(p) if self.get_entry(&p).is_some() => Some(p),
             _ => self.leaf_id(),
         };
+        // v0.7.1 — use the actual Assistant / ToolResult variants
+        // (previously this function mapped both to Pi::Custom which
+        // made Assistant messages indistinguishable from extension
+        // messages on reload).
+        let pi_msg = match msg.role {
+            nini_core::Role::User => nini_core::entries::AgentMessage::User(UserMessage {
+                content: StringOrContentBlocks::Blocks(provider_to_pi_blocks(msg.content)),
+                timestamp: msg.timestamp,
+            }),
+            nini_core::Role::Assistant => {
+                nini_core::entries::AgentMessage::Assistant(AssistantMessage {
+                    content: provider_to_pi_blocks(msg.content),
+                    api: String::new(),
+                    provider: String::new(),
+                    model: String::new(),
+                    usage: Default::default(),
+                    stop_reason: nini_core::entries::StopReason::Stop,
+                    error_message: None,
+                    timestamp: msg.timestamp,
+                })
+            }
+            nini_core::Role::Tool => {
+                // Extract the tool_use_id from the FIRST ToolResult
+                // block (subsequent blocks in the same message would
+                // be unusual — the agent loop emits one block per
+                // tool call). The rest of the content goes into the
+                // entries::ToolResultMessage.content as a Vec<block].
+                let mut tool_call_id = String::new();
+                let mut is_error = false;
+                let mut blocks: Vec<PiContentBlock> = Vec::new();
+                for b in msg.content {
+                    match b {
+                        nini_core::ContentBlock::ToolResult {
+                            tool_use_id,
+                            content,
+                            is_error: err,
+                        } => {
+                            if tool_call_id.is_empty() {
+                                tool_call_id = tool_use_id;
+                            }
+                            is_error = err;
+                            blocks.push(PiContentBlock::Text { text: content });
+                        }
+                        other => blocks.push(provider_block_to_pi(other)),
+                    }
+                }
+                nini_core::entries::AgentMessage::ToolResult(ToolResultMessage {
+                    tool_call_id,
+                    tool_name: String::new(),
+                    content: blocks,
+                    details: None,
+                    usage: None,
+                    is_error,
+                    timestamp: msg.timestamp,
+                })
+            }
+            nini_core::Role::System => {
+                // System messages have no session-persistent
+                // representation in pi's wire format; collapse to
+                // User with display: false so the conversion is
+                // lossless at the data level.
+                nini_core::entries::AgentMessage::Custom(nini_core::entries::CustomMessage {
+                    custom_type: "system".into(),
+                    content: StringOrContentBlocks::Blocks(provider_to_pi_blocks(msg.content)),
+                    display: false,
+                    details: None,
+                    timestamp: msg.timestamp,
+                })
+            }
+        };
+        let message = pi_msg;
         let entry = nini_core::SessionEntry::Message(nini_core::SessionMessageEntry {
             id: id.clone(),
             parent_id,
             timestamp,
-            message: convert_to_pi_message(msg),
+            message,
         });
         self.entries.push(entry);
         id
@@ -799,7 +792,10 @@ impl Codec {
     /// history. The atomic whole-write `write` is untouched and stays the
     /// fallback for paths that need a clean whole-file restore.
     pub fn append(&self, entry: &SessionEntry) -> Result<(), CoreError> {
-        let mut file = OpenOptions::new().create(true).append(true).open(&self.path)?;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)?;
         // The previous line has to end with a newline, otherwise the new
         // entry would be glued onto it and the file would lose one entry.
         if needs_newline_before_append(&self.path)? {
@@ -820,11 +816,7 @@ impl Codec {
     /// rewrite — keep using the atomic `write`, which stays available
     /// unchanged.
     pub fn write_entries(&self, session: &Session) -> Result<(), CoreError> {
-        append_session_entries(
-            &self.path,
-            &session.header,
-            &session.entries,
-        )
+        append_session_entries(&self.path, &session.header, &session.entries)
     }
 
     pub fn path(&self) -> &Path {
@@ -1618,21 +1610,23 @@ mod tests {
         let appended = std::fs::read_to_string(&append_path).unwrap();
         let whole_bytes = std::fs::read_to_string(&whole_path).unwrap();
         assert_eq!(
-            appended,
-            whole_bytes,
+            appended, whole_bytes,
             "append-write bytes must equal whole-write bytes for the same entries"
         );
 
         // The appended entries survive a read (file content is correct).
         let read = append_codec.read().unwrap();
-        let ids: Vec<String> = read.entries.iter().filter_map(|e| match e {
-            SessionEntry::Message(m) => Some(m.id.clone()),
-            _ => None,
-        }).collect();
+        let ids: Vec<String> = read
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                SessionEntry::Message(m) => Some(m.id.clone()),
+                _ => None,
+            })
+            .collect();
         assert_eq!(ids, vec!["m0", "m1", "m2", "m3", "m4"]);
     }
 }
-
 
 /// One place `/fork` can branch from.
 #[derive(Debug, Clone, PartialEq, Eq)]

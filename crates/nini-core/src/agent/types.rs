@@ -5,14 +5,14 @@
 //! re-export them so existing call sites keep resolving the same
 //! paths (`crate::agent::AgentPhase`, `crate::agent::RunConfig`, …).
 
-use serde::{Deserialize, Serialize};
-use thiserror::Error;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::pin::Pin;
-use tokio::sync::Notify;
 use crate::provider::{Message, Provider, ProviderError, Request, StreamEvent, ToolSpec, Usage};
 use crate::tool::{ToolContext, ToolError, ToolOutput, ToolRegistry};
+use serde::{Deserialize, Serialize};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use thiserror::Error;
+use tokio::sync::Notify;
 // Public constants the `Agent` impl and other crates reference by bare name.
 use crate::agent::DEFAULT_RETRY_BASE_MS;
 
@@ -59,8 +59,6 @@ pub const MAX_CONSECUTIVE_TRUNCATIONS: usize = 5;
 /// `dist/modes/interactive/components/status-indicator.js`):
 /// Idle / Working / Compacting / Retrying / BranchSummary.
 
-
-
 /// How many tool calls the repeat tracker remembers.
 ///
 /// Prevention 1: only the recent calls matter — a repeat that happened
@@ -71,8 +69,6 @@ pub(crate) const MAX_TRACKED_CALLS: usize = 200;
 /// Default maximum number of retry attempts for transient errors.
 /// Mirrors Pi's `_runDefaultCompaction` retry pattern (max 3 attempts
 /// in v0.84.3 for compaction; we use 3 for general LLM streaming too).
-
-
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "phase", rename_all = "snake_case")]
