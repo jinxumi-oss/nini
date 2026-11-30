@@ -46,7 +46,7 @@
 use crate::entries::SessionEntry;
 use crate::entries::StringOrContentBlocks;
 use crate::provider::Message;
-use crate::{AgentMessage, ContentBlock, Entry, LegacyEntryType, Role};
+use crate::{AgentMessage, ContentBlock, Entry, EntryType, Role};
 use serde::{Deserialize, Serialize};
 
 /// Pi-compatible context-usage snapshot: `{ tokens, contextWindow, percent }`.
@@ -158,7 +158,7 @@ pub fn is_cjk(c: char) -> bool {
 /// v0.18 (context-management): counts exactly **two** things:
 /// 1. every entry that carries a `message` — via
 ///    [`estimate_legacy_message_tokens`];
-/// 2. entries of type [`crate::LegacyEntryType::Compaction`] — their
+/// 2. entries of type [`crate::EntryType::Compaction`] — their
 ///    `summary` text, via [`estimate_string_tokens`].
 ///
 /// (2) exists because previously only `message` entries were counted, so
@@ -179,7 +179,7 @@ pub fn is_cjk(c: char) -> bool {
 /// - **Thinking.** Same reason: `provider::ContentBlock` has no
 ///   thinking variant. An imported Pi thinking block is carried as plain
 ///   text (`crate::legacy_from_block`), so it is counted — as text.
-/// - **`LegacyEntryType::BranchSummary` summaries — known deviation.**
+/// - **`EntryType::BranchSummary` summaries — known deviation.**
 ///   Pi counts them (`references/spec-v0.85.1/compaction/compaction.ts:302-306`:
 ///   `branchSummary` / `compactionSummary` → `summary.length`); nini does
 ///   not (yet). Consequence: a branch summary in the entry stream costs
@@ -191,7 +191,7 @@ pub fn is_cjk(c: char) -> bool {
 fn estimate_entry_tokens(entry: &Entry) -> u32 {
     if let Some(msg) = &entry.message {
         estimate_legacy_message_tokens(msg)
-    } else if entry.entry_type == crate::LegacyEntryType::Compaction {
+    } else if entry.entry_type == crate::EntryType::Compaction {
         // `references/spec-v0.85.1/compaction/compaction.ts:302-306`:
         // the summary text counts.
         estimate_string_tokens(entry.summary.as_deref().unwrap_or(""))
@@ -553,7 +553,7 @@ fn carried_file_ops(entries: &[Entry]) -> (Vec<String>, Vec<String>) {
     let mut reads = Vec::new();
     let mut modified = Vec::new();
     for e in entries {
-        if e.entry_type != crate::LegacyEntryType::Compaction {
+        if e.entry_type != crate::EntryType::Compaction {
             continue;
         }
         let Some(summary) = &e.summary else { continue };
@@ -783,7 +783,7 @@ pub fn make_compaction_entry(out: &CompactionOutput) -> Entry {
         parent_id: None,
         seq: 0, // assigned by caller
         timestamp: chrono::Utc::now().timestamp_millis(),
-        entry_type: LegacyEntryType::Compaction,
+        entry_type: EntryType::Compaction,
         message: None,
         summary: Some(out.summary.clone()),
         from_id: None,
@@ -1088,7 +1088,7 @@ pub fn serialize_session_entries(entries: &[SessionEntry]) -> String {
 mod tests {
     use super::*;
     use crate::provider::Message;
-    use crate::{AgentMessage, ContentBlock, Entry, LegacyEntryType, Role};
+    use crate::{AgentMessage, ContentBlock, Entry, EntryType, Role};
 
     fn make_user_entry(id: &str, text: &str, parent: Option<&str>, seq: u64) -> Entry {
         Entry {
@@ -1096,7 +1096,7 @@ mod tests {
             parent_id: parent.map(|s| s.to_string()),
             seq,
             timestamp: 0,
-            entry_type: LegacyEntryType::Message,
+            entry_type: EntryType::Message,
             message: Some(AgentMessage::user(text)),
             summary: None,
             from_id: None,
@@ -1111,7 +1111,7 @@ mod tests {
             parent_id: parent.map(|s| s.to_string()),
             seq,
             timestamp: 0,
-            entry_type: LegacyEntryType::Message,
+            entry_type: EntryType::Message,
             message: Some(AgentMessage::assistant(text)),
             summary: None,
             from_id: None,
@@ -1128,7 +1128,7 @@ mod tests {
             parent_id: parent.map(|s| s.to_string()),
             seq,
             timestamp: 0,
-            entry_type: LegacyEntryType::Message,
+            entry_type: EntryType::Message,
             message: Some(Message {
                 role: Role::Tool,
                 content: vec![ContentBlock::ToolUse {
@@ -1263,7 +1263,7 @@ mod tests {
             parent_id: None,
             seq: 0,
             timestamp: 0,
-            entry_type: LegacyEntryType::Compaction,
+            entry_type: EntryType::Compaction,
             message: None,
             summary: Some("x".repeat(100).into()), // 25 tokens
             from_id: None,
@@ -1286,7 +1286,7 @@ mod tests {
             parent_id: None,
             seq: 0,
             timestamp: 0,
-            entry_type: LegacyEntryType::BranchSummary,
+            entry_type: EntryType::BranchSummary,
             message: None,
             summary: Some("x".repeat(100).into()), // would be 25 tokens
             from_id: None,
@@ -1307,7 +1307,7 @@ mod tests {
             parent_id: None,
             seq: 0,
             timestamp: 0,
-            entry_type: LegacyEntryType::Compaction,
+            entry_type: EntryType::Compaction,
             message: None,
             summary: Some("x".repeat(100).into()), // 25 tokens
             from_id: None,
@@ -1522,7 +1522,7 @@ mod tests {
             generate_local_summary(entries)
         });
         let entry = make_compaction_entry(&out);
-        assert_eq!(entry.entry_type, LegacyEntryType::Compaction);
+        assert_eq!(entry.entry_type, EntryType::Compaction);
         assert!(entry.summary.is_some());
         assert!(entry.message.is_none()); // compactions have no message
     }
@@ -1540,7 +1540,7 @@ mod tests {
             parent_id: None,
             seq: 0,
             timestamp: 0,
-            entry_type: LegacyEntryType::Compaction,
+            entry_type: EntryType::Compaction,
             message: None,
             summary: Some("prior context".into()),
             from_id: None,

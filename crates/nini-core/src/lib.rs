@@ -60,8 +60,9 @@ pub use compaction::{
 };
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Legacy entry type used internally. nini-session converts to/from SessionEntry
-/// when reading/writing JSONL.
+/// In-memory legacy entry: the internal, pre-serialisation form.
+/// The type tag is the single session entry type (`entries::EntryType`) so
+/// core no longer carries a parallel `LegacyEntryType`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
     pub id: String,
@@ -69,7 +70,7 @@ pub struct Entry {
     pub seq: u64,
     pub timestamp: i64,
     #[serde(rename = "type")]
-    pub entry_type: LegacyEntryType,
+    pub entry_type: entries::EntryType,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<AgentMessage>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -89,7 +90,7 @@ impl Default for Entry {
             parent_id: None,
             seq: 0,
             timestamp: 0,
-            entry_type: LegacyEntryType::Message,
+            entry_type: entries::EntryType::Message,
             message: None,
             summary: None,
             from_id: None,
@@ -97,15 +98,6 @@ impl Default for Entry {
             data: None,
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LegacyEntryType {
-    Message,
-    Compaction,
-    BranchSummary,
-    Custom,
 }
 
 impl Entry {
@@ -120,7 +112,7 @@ impl Entry {
             parent_id,
             seq,
             timestamp: chrono::Utc::now().timestamp_millis(),
-            entry_type: LegacyEntryType::Message,
+            entry_type: entries::EntryType::Message,
             message: Some(msg),
             summary: None,
             from_id: None,
@@ -165,7 +157,7 @@ impl From<Entry> for SessionEntry {
             .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
             .unwrap_or_else(|| "1970-01-01T00:00:00.000Z".to_string());
         match e.entry_type {
-            LegacyEntryType::Message => {
+            entries::EntryType::Message => {
                 let msg = e.message.unwrap_or_else(|| AgentMessage::user(""));
                 let blocks: Vec<PiContentBlock> = msg
                     .content
@@ -225,7 +217,7 @@ impl From<Entry> for SessionEntry {
                     message: pi_msg,
                 })
             }
-            LegacyEntryType::BranchSummary => SessionEntry::BranchSummary(BranchSummaryEntry {
+            entries::EntryType::BranchSummary => SessionEntry::BranchSummary(BranchSummaryEntry {
                 id: e.id,
                 parent_id: e.parent_id,
                 timestamp: ts_iso,
@@ -235,7 +227,7 @@ impl From<Entry> for SessionEntry {
                 details: e.data,
                 from_hook: None,
             }),
-            LegacyEntryType::Compaction => SessionEntry::Compaction(CompactionEntry {
+            entries::EntryType::Compaction => SessionEntry::Compaction(CompactionEntry {
                 id: e.id,
                 parent_id: e.parent_id,
                 timestamp: ts_iso,
@@ -247,13 +239,38 @@ impl From<Entry> for SessionEntry {
                 from_hook: None,
                 usage: None,
             }),
-            LegacyEntryType::Custom => SessionEntry::Custom(CustomEntry {
+            entries::EntryType::Custom => SessionEntry::Custom(CustomEntry {
                 id: e.id,
                 parent_id: e.parent_id,
                 timestamp: ts_iso,
                 custom_type: e.custom_type.unwrap_or_default(),
                 data: e.data,
             }),
+            // P2-7：`EntryType` 比旧 `LegacyEntryType` 多出的 5 个变体。
+            // `Entry` 的扁平字段承载不了这些变体的专属字段，统一保守映射为
+            // `Custom`，用 `custom_type` 标注原始变体名，`data` 原样保留，
+            // 不丢信息、不破坏序列化契约。
+            entries::EntryType::ModelChange
+            | entries::EntryType::ThinkingLevelChange
+            | entries::EntryType::CustomMessage
+            | entries::EntryType::Label
+            | entries::EntryType::SessionInfo => {
+                let kind = match e.entry_type {
+                    entries::EntryType::ModelChange => "model_change",
+                    entries::EntryType::ThinkingLevelChange => "thinking_level_change",
+                    entries::EntryType::CustomMessage => "custom_message",
+                    entries::EntryType::Label => "label",
+                    entries::EntryType::SessionInfo => "session_info",
+                    _ => "unknown",
+                };
+                SessionEntry::Custom(CustomEntry {
+                    id: e.id,
+                    parent_id: e.parent_id,
+                    timestamp: ts_iso,
+                    custom_type: kind.to_string(),
+                    data: e.data,
+                })
+            }
         }
     }
 }
@@ -292,7 +309,7 @@ impl From<SessionEntry> for Entry {
                     parent_id: m.parent_id,
                     seq: 0,
                     timestamp: ts,
-                    entry_type: LegacyEntryType::Message,
+                    entry_type: entries::EntryType::Message,
                     message: Some(AgentMessage {
                         role,
                         content: blocks,
@@ -309,7 +326,7 @@ impl From<SessionEntry> for Entry {
                 parent_id: b.parent_id,
                 seq: 0,
                 timestamp: ts_ms(&b.timestamp),
-                entry_type: LegacyEntryType::BranchSummary,
+                entry_type: entries::EntryType::BranchSummary,
                 message: None,
                 summary: Some(b.summary),
                 from_id: Some(b.from_id),
@@ -321,7 +338,7 @@ impl From<SessionEntry> for Entry {
                 parent_id: c.parent_id,
                 seq: 0,
                 timestamp: ts_ms(&c.timestamp),
-                entry_type: LegacyEntryType::Compaction,
+                entry_type: entries::EntryType::Compaction,
                 message: None,
                 summary: Some(c.summary),
                 from_id: None,
@@ -333,7 +350,7 @@ impl From<SessionEntry> for Entry {
                 parent_id: c.parent_id,
                 seq: 0,
                 timestamp: ts_ms(&c.timestamp),
-                entry_type: LegacyEntryType::Custom,
+                entry_type: entries::EntryType::Custom,
                 message: None,
                 summary: None,
                 from_id: None,
@@ -345,7 +362,7 @@ impl From<SessionEntry> for Entry {
                 parent_id: s.parent_id().map(|x| x.to_string()),
                 seq: 0,
                 timestamp: 0,
-                entry_type: LegacyEntryType::Custom,
+                entry_type: entries::EntryType::Custom,
                 message: None,
                 summary: None,
                 from_id: None,
