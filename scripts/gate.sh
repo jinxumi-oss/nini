@@ -99,7 +99,7 @@ fi
 # --- 3. 测试 ---------------------------------------------------------------
 head2 "测试"
 T0=$SECONDS
-if cargo test --workspace -q >/tmp/gate-test.log 2>&1; then
+if cargo test --workspace --no-fail-fast -q >/tmp/gate-test.log 2>&1; then
   ok "cargo test --workspace（debug, $((SECONDS-T0))s）"
 else
   bad "cargo test --workspace (debug)" "$(grep -E '^test .*FAILED|panicked' /tmp/gate-test.log | head -3)"
@@ -107,7 +107,7 @@ fi
 
 if [[ $FULL -eq 1 ]]; then
   T0=$SECONDS
-  if cargo test --workspace --release -q >/tmp/gate-test-rel.log 2>&1; then
+  if cargo test --workspace --release --no-fail-fast -q >/tmp/gate-test-rel.log 2>&1; then
     ok "cargo test --workspace (release, $((SECONDS-T0))s)"
   else
     bad "cargo test --workspace (release)" "$(grep -E 'FAILED|panicked' /tmp/gate-test-rel.log | head -3)"
@@ -180,7 +180,7 @@ fi
 # 1360 测试，实际 1395”——低报同样是失真，用户按徽章判断项目状态就会错。
 head2 "对外声明（T4）"
 README_TESTS="$(grep -oE 'tests-[0-9]+' README.md | head -1 | cut -d- -f2 || echo "")"
-ACTUAL="$(cargo test --workspace -q 2>/dev/null | grep -oE 'test result: ok\. [0-9]+' | grep -oE '[0-9]+' | paste -sd+ | bc 2>/dev/null || echo "")"
+ACTUAL="$(cargo test --workspace --no-fail-fast -q 2>/dev/null | grep -oE 'test result: ok\. [0-9]+' | grep -oE '[0-9]+' | paste -sd+ | bc 2>/dev/null || echo "")"
 if [[ -n "$README_TESTS" && -n "$ACTUAL" ]]; then
   if [[ "$README_TESTS" == "$ACTUAL" ]]; then
     ok "README 测试数 = 实测 $ACTUAL"

@@ -10,7 +10,7 @@ silently drifts to point at the wrong statement.  Nothing turns red.
 
 This script turns those citations into an enumerable ledger so that
 ``scripts/pi-oracle-lock.py`` can re-resolve each one against the frozen
-Pi 0.84.2 snapshot in ``references/pi-0.84.2/``.
+Pi 0.85.1 snapshot in ``references/pi-0.85.1/``.
 
 Usage
 -----
