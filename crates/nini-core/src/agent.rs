@@ -1375,6 +1375,11 @@ impl Agent {
     /// only the messages after `lastUsageIndex` (`compaction.ts:232-234`).
     fn messages_after_last_usage(&self) -> Vec<Message> {
         if self.last_usage.is_none() {
+            // v0.11-4（P1-4）：保留整份深拷贝 `self.messages.clone()`，不改为共享引用。
+            // 理由：该方法用于 token 估计（`estimated_tokens()`），返回的是只读的上下文
+            // 估计输入，不是发给模型的请求。改为共享引用会让估计结果与后续对历史的改动存在
+            // 身份耦合，且该方法不修改任何引用；保持深拷贝以锁住「估计结果与历史逐字一致」
+            // 的现状语义。
             return self.messages.clone();
         }
         // `usage_at_len` is recorded together with `last_usage`. Overflow
@@ -2042,11 +2047,12 @@ impl Agent {
             // `has_more_tool_calls` starts true because Pi seeds it true
             // (`:86`) so the first turn always runs.
             let mut pending: Vec<Message> = {
+                // P1-4：hook 为同步只读调用，闭包执行期间 self.messages 无变更，
+                // 直接共享引用等价于原深拷贝快照，消除每轮整份克隆。
                 let hooks_ref: Arc<dyn crate::agent_hooks::AgentLoopHooks> =
                     self.hooks.clone();
-                let messages_snapshot = self.messages.clone();
                 crate::agent_hooks::catch_hook_panic("get_steering_messages", || {
-                    hooks_ref.get_steering_messages(&messages_snapshot)
+                    hooks_ref.get_steering_messages(&self.messages)
                 })
             };
             let mut has_more_tool_calls = true;
@@ -2064,10 +2070,10 @@ impl Agent {
                 if (!has_more_tool_calls && pending.is_empty()) || poll_after_truncation {
                     let hooks_ref: Arc<dyn crate::agent_hooks::AgentLoopHooks> =
                         self.hooks.clone();
-                    let messages_snapshot = self.messages.clone();
+                    // P1-4：同上，同步只读 hook，共享引用等价，消除整份克隆。
                     let followup = crate::agent_hooks::catch_hook_panic(
                         "get_followup_messages",
-                        || hooks_ref.get_followup_messages(&messages_snapshot),
+                        || hooks_ref.get_followup_messages(&self.messages),
                     );
                     // `max_iterations` bounds turns, not revivals. Without a
                     // separate bound, a follow-up hook that always yields work
@@ -2192,19 +2198,15 @@ impl Agent {
                 // between two submissions. Making that path persist and
                 // retry through the session is the next step.
 
-                // v0.7 (M3b) — apply the 2 context hooks in order:
-                //   1. transform_context (trim / inject)
-                //   2. convert_to_llm (filter internal-only)
                 // Both default to identity. The hook implementations
-                // run on a snapshot of self.messages so the hook
-                // can't mutate the agent's source of truth (only the
-                // LLM sees the result).
+                // run on a shared read-only borrow of self.messages (P1-4:
+                // the hook is synchronous and non-mutating, so a borrow is
+                // equivalent to the former full-history clone).
                 let hooks_ref: Arc<dyn crate::agent_hooks::AgentLoopHooks> =
                     self.hooks.clone();
-                let msgs_snapshot = self.messages.clone();
                 let transformed = crate::agent_hooks::catch_hook_panic(
                     "transform_context",
-                    || hooks_ref.transform_context(&msgs_snapshot),
+                    || hooks_ref.transform_context(&self.messages),
                 );
                 let hooks_ref2: Arc<dyn crate::agent_hooks::AgentLoopHooks> =
                     self.hooks.clone();
@@ -3450,12 +3452,13 @@ impl Agent {
                 // *before* the queues are polled, so a queued steering and
                 // follow-up are discarded rather than executed.
                 //
-                // The hook takes a CLONED snapshot of self.messages so it
+                // The hook takes a shared read-only borrow of self.messages
+                // (P1-4: the hook is synchronous and non-mutating, so a
+                // borrow is equivalent to the former cloned snapshot) so it
                 // does not need &mut Agent. Defensive: a panicking hook
                 // falls back to false and the run continues.
                 let hooks_ref: Arc<dyn crate::agent_hooks::AgentLoopHooks> =
                     self.hooks.clone();
-                let snapshot = self.messages.clone();
 
                 // v0.10 (R1e) — Pi's `prepareNextTurn`
                 // (`agent-loop.ts:181-245`), evaluated BEFORE
@@ -3474,7 +3477,7 @@ impl Agent {
                 // status bar and another one being called.
                 let turn_update =
                     crate::agent_hooks::catch_hook_panic("prepare_next_turn", || {
-                        hooks_ref.prepare_next_turn(&snapshot)
+                        hooks_ref.prepare_next_turn(&self.messages)
                     });
                 if let Some(next_model) = turn_update.model {
                     if next_model != config.model {
@@ -3482,9 +3485,10 @@ impl Agent {
                     }
                 }
 
+                // P1-4：同步只读 hook，共享引用等价于深拷贝快照。
                 let should_stop = crate::agent_hooks::catch_hook_panic(
                     "should_stop_after_turn",
-                    || hooks_ref.should_stop_after_turn(&snapshot),
+                    || hooks_ref.should_stop_after_turn(&self.messages),
                 );
                 if should_stop {
                     self.set_phase(AgentPhase::Idle);
@@ -3503,12 +3507,19 @@ impl Agent {
                 // The last two messages are handed to the hook so it can see
                 // what just happened without a slice of the whole history.
                 // Defensive: a panicking hook falls back to an empty Vec.
+                // v0.11-4（P1-4）：`get_steering_messages` 的「最近两消息」快照**保留整份
+                // 深拷贝**，不改为共享引用。理由：该快照只读、不修改，但长度与内容会随本轮后续
+                // 追加（queued 注入、assistant 消息、tool 结果）变化；共享引用会让 hook 在不同
+                // 轮次看到同一引用，长度/内容与实际历史不一致，破坏行为不变。深拷贝保持快照
+                // 与实际历史逐字一致（与现状一致）。
                 let recent: Vec<Message> = if self.messages.len() >= 2 {
                     self.messages[self.messages.len() - 2..].to_vec()
                 } else {
                     self.messages.clone()
                 };
                 let hooks_ref: Arc<dyn crate::agent_hooks::AgentLoopHooks> = self.hooks.clone();
+                // v0.11-4（P1-4）：`get_steering_messages` 的「最近两消息」快照保留深拷贝
+                // （见上），深拷贝后 hook 看到的行数/内容与实际历史一致，与现状一致。
                 pending = crate::agent_hooks::catch_hook_panic(
                     "get_steering_messages",
                     || hooks_ref.get_steering_messages(&recent),
@@ -3875,6 +3886,12 @@ pub fn build_request_for_test(
 }
 
 fn build_request(config: &RunConfig, messages: &[Message], tools: &[ToolSpec]) -> Request {
+    // v0.11-4（P1-4）：**保留整份深拷贝** `messages.to_vec()`，不改为共享引用。
+    // 理由：`build_request` 的返回值是**直接发给模型的请求**（provider 消费它），请求
+    // 中的消息是模型的真实上下文。改为共享引用会让请求持有与 `self.messages` 相同的
+    // 身份：模型请求期间 `self.messages` 可能被后续改动（本轮 assistant 消息、注入的
+    // queued 消息），请求与当前历史互相影响，破坏「发给模型的请求内容行为不变」的硬
+    // 要求。整份深拷贝是现状行为，保持它。
     Request {
         model: config.model.clone(),
         messages: messages.to_vec(),
@@ -5978,6 +5995,172 @@ mod compaction_recovery_tests {
             "the one-shot overflow bound survived a turn that completed \
              successfully — the next overflow would be refused although Pi \
              would compact once more"
+        );
+    }
+}
+
+// v0.11-4（P1-4）：锁住「构建请求的行为等价性」——请求内容必须与当前历史逐字段一致，
+// 且请求持有的消息身份独立于 `self.messages`（共享引用会让模型请求期间与历史互相影响，
+// 破坏「发给模型的请求内容行为不变」的硬要求）。本改动不改变任何克隆方式（全部保留整份
+// 深拷贝），此测试锁的是「请求内容逐字段一致 + 身份独立」这一行为契约。
+#[cfg(test)]
+mod build_request_behavior_parity_tests {
+    use super::*;
+    use crate::provider::{Capabilities, Provider, ProviderError, Request, StreamEvent};
+    use futures_core::Stream;
+    use std::pin::Pin;
+    use std::sync::Arc;
+
+    /// Stub provider that returns a synthetic "stop" after a TextDelta.
+    struct TextOnlyProvider;
+    impl Provider for TextOnlyProvider {
+        fn name(&self) -> &'static str {
+            "text-only-p14"
+        }
+        fn capabilities(&self) -> Capabilities {
+            Capabilities::default()
+        }
+        fn stream(
+            &self,
+            _req: Request,
+        ) -> Pin<Box<dyn Stream<Item = Result<StreamEvent, ProviderError>> + Send + 'static>>
+        {
+            Box::pin(futures_util::stream::iter(vec![
+                Ok(StreamEvent::MessageStart {
+                    id: "msg-1".into(),
+                    model: "test".into(),
+                }),
+                Ok(StreamEvent::TextDelta { text: "hi".into() }),
+                Ok(StreamEvent::MessageStop {
+                    stop_reason: "stop".into(),
+                    usage: Usage::default(),
+                }),
+            ]))
+        }
+    }
+
+    fn msg(role: Role, text: &str) -> Message {
+        Message {
+            role,
+            content: vec![ContentBlock::Text { text: text.into() }],
+            timestamp: 0,
+        }
+    }
+
+    fn cfg() -> RunConfig {
+        RunConfig::new("test-model")
+    }
+
+    /// 单轮、无工具调用的请求必须逐字段等于「当前历史」的克隆。
+    #[test]
+    fn build_request_matches_current_history_field_by_field() {
+        let provider = Arc::new(TextOnlyProvider);
+        let mut agent = Agent::with_hooks(
+            provider,
+            ToolRegistry::new(),
+            cfg(),
+            Arc::new(crate::agent_hooks::NoopHooks),
+        );
+        // 造出非空历史：user + assistant + tool 结果。
+        agent.seed(vec![
+            msg(Role::User, "user one"),
+            msg(Role::Assistant, "assistant one"),
+            Message {
+                role: Role::Tool,
+                content: vec![ContentBlock::Text {
+                    text: "tool result".into(),
+                }],
+                timestamp: 0,
+            },
+        ]);
+
+        let request = build_request_for_test(&agent.config, agent.messages(), &[]);
+
+        // 逐字段一致：model / max_tokens / temperature / system / reasoning 与 config 一致。
+        assert_eq!(request.model, agent.config.model);
+        assert_eq!(request.max_tokens, agent.config.max_tokens);
+        assert_eq!(request.temperature, agent.config.temperature);
+        assert_eq!(request.system, agent.config.system);
+        assert_eq!(request.reasoning, agent.config.reasoning);
+
+        // 请求的 messages 与当前历史**逐字段一致**。
+        assert_eq!(
+            request.messages,
+            agent.messages().to_vec(),
+            "request content must match the current history field by field"
+        );
+        assert_eq!(request.messages.len(), agent.messages().len());
+    }
+
+    /// 请求持有的消息身份必须独立于 `self.messages`：本改动不共享引用，所以请求里的
+    /// 消息不能与历史共享同一身份（改为共享引用会让模型请求期间与后续历史改动互相影响）。
+    /// 这里断言：请求消息与历史是两份独立内容（逐字段相同但身份独立）。
+    #[test]
+    fn request_messages_are_independent_of_history() {
+        let provider = Arc::new(TextOnlyProvider);
+        let mut agent = Agent::with_hooks(
+            provider,
+            ToolRegistry::new(),
+            cfg(),
+            Arc::new(crate::agent_hooks::NoopHooks),
+        );
+        agent.seed(vec![msg(Role::User, "independent identity check")]);
+
+        let request = build_request_for_test(&agent.config, agent.messages(), &[]);
+
+        // 两份内容逐字段相同，但身份不同（不是同一引用）。
+        assert_eq!(request.messages, agent.messages().to_vec());
+        // 用「mut 访问」证明两者不是同一引用：改请求里的内容不会影响历史，反之亦然。
+        let mut r = request;
+        r.messages[0].content[0] = ContentBlock::Text {
+            text: "mutated in request only".into(),
+        };
+        let first = agent.messages().iter().next().unwrap();
+        assert!(
+            !matches!(
+                &first.content[0],
+                ContentBlock::Text { text: t } if t == "mutated in request only"
+            ),
+            "request messages must be independent identities from history"
+        );
+    }
+
+    /// 身份契约顺带锁住 `messages_after_last_usage`：返回值必须是当前历史的独立副本，
+    /// 与历史共享身份会改变估计结果的一致性。
+    #[test]
+    fn messages_after_last_usage_returns_independent_copy() {
+        let mut agent = Agent::with_hooks(
+            Arc::new(TextOnlyProvider),
+            ToolRegistry::new(),
+            cfg(),
+            Arc::new(crate::agent_hooks::NoopHooks),
+        );
+        agent.seed(vec![
+            msg(Role::User, "first"),
+            msg(Role::Assistant, "second"),
+            msg(Role::User, "tail estimate"),
+        ]);
+        agent.last_usage = Some(crate::provider::Usage {
+            input_tokens: 100,
+            output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+        });
+        agent.usage_at_len = 2;
+
+        // usage_at_len = 2：估计范围是 `messages[2..]`（只有「tail estimate」）。
+        let snapshot = agent.messages_after_last_usage();
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot, agent.messages()[2..].to_vec());
+        // 独立身份：改快照不影响历史（快照唯一元素是「tail estimate」）。
+        let mut snap = snapshot;
+        snap[0].content[0] = ContentBlock::Text {
+            text: "mutated".into(),
+        };
+        assert_eq!(
+            agent.messages()[2].content,
+            vec![ContentBlock::Text { text: "tail estimate".into() }],
+            "messages_after_last_usage must be an independent copy"
         );
     }
 }

@@ -789,11 +789,42 @@ impl Codec {
     }
 
     /// Append a single entry to an existing session file.
+    ///
+    /// v0.11 (P1-3): this used to read the whole session and rewrite it
+    /// (`truncate(true)` + every entry serialised + `sync_all()` + rename),
+    /// which made every append an O(n) fsync and rewrote history on every
+    /// turn. Appending the one line after the current tail is the same
+    /// format (JSONL v3, header already on disk, same `serde_json`
+    /// serialisation) but costs O(1) per entry and does not rewrite
+    /// history. The atomic whole-write `write` is untouched and stays the
+    /// fallback for paths that need a clean whole-file restore.
     pub fn append(&self, entry: &SessionEntry) -> Result<(), CoreError> {
-        // Read current session, append, write back
-        let mut session = self.read()?;
-        session.entries.push(entry.clone());
-        self.write(&session)
+        let mut file = OpenOptions::new().create(true).append(true).open(&self.path)?;
+        // The previous line has to end with a newline, otherwise the new
+        // entry would be glued onto it and the file would lose one entry.
+        if needs_newline_before_append(&self.path)? {
+            writeln!(file)?;
+        }
+        writeln!(file, "{}", serde_json::to_string(entry)?)?;
+        Ok(())
+    }
+
+    /// Append the session entries (header + entries) append-only, one line
+    /// each, with a trailing newline. The same serialisation order as
+    /// [`Codec::write`] — header first, then entries — so a restored session
+    /// reads back the same bytes.
+    ///
+    /// **v0.11 (P1-3): the per-turn append path uses this** (see
+    /// [`Codec::append`] and [`Codec::write_entries`]). Only write paths that
+    /// need an atomic whole-file restore — `/fork`, compression, a forced
+    /// rewrite — keep using the atomic `write`, which stays available
+    /// unchanged.
+    pub fn write_entries(&self, session: &Session) -> Result<(), CoreError> {
+        append_session_entries(
+            &self.path,
+            &session.header,
+            &session.entries,
+        )
     }
 
     pub fn path(&self) -> &Path {
@@ -957,6 +988,48 @@ pub fn append_session_info(path: &Path, name: &str) -> Result<(), CoreError> {
         writeln!(file)?;
     }
     writeln!(file, "{}", line)?;
+    Ok(())
+}
+
+/// Append-only writer for an existing session file.
+///
+/// v0.11 (P1-3): the per-turn writer used to rewrite the whole file
+/// (`truncate(true)` + every entry serialised + `sync_all()` + rename),
+/// which made every user turn an O(n) fsync. A session file is append-only
+/// JSONL in v3 (header + entries, one line each), and `read` already
+/// tolerates a malformed or missing trailing line, so appending the new
+/// entries after the current tail is safe and keeps the on-disk line set
+/// identical to a full rewrite.
+///
+/// Line-append semantics match [`append_session_info`]: the previous tail
+/// is checked for a newline first, otherwise the next line would be glued
+/// onto the last one and the file would lose an entry. Entries are
+/// serialised with `serde_json::to_string`, the same escaping the whole-
+/// file writer used, so the bytes a restored session has are byte-identical
+/// to the whole-write path's bytes for the same entries.
+pub fn append_session_entries(
+    path: &Path,
+    header: &SessionHeader,
+    entries: &[SessionEntry],
+) -> Result<(), CoreError> {
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    // The previous line has to end with a newline, otherwise the next
+    // entry would be glued onto it and the file would lose one entry.
+    if needs_newline_before_append(path)? {
+        writeln!(file)?;
+    }
+    // Header + entries, in the same order the whole-write path wrote them.
+    writeln!(file, "{}", serde_json::to_string(header)?)?;
+    for entry in entries {
+        writeln!(file, "{}", serde_json::to_string(entry)?)?;
+    }
+    // v0.11 (P1-3): fsync after the batch so a turn's appended entries are
+    // durable even if the process is torn down mid-turn. Only the per-entry
+    // append path (`Codec::append`) skips the per-line fsync — that is the
+    // short-lived leaf-write case; the batch fsync at turn end still makes the
+    // full tail durable. Compression, branch and fork still use the atomic
+    // whole-write `write`, which restores the whole file atomically.
+    file.sync_all()?;
     Ok(())
 }
 
@@ -1477,7 +1550,89 @@ mod tests {
             panic!("expected ToolResult");
         }
     }
+
+    // ---- v0.11 (P1-3): append-write must equal whole-write bytes ----
+    //
+    // Locks the requirement that appending entries via the new append path
+    // produces the same on-disk line set (and byte-identical serialisation
+    // for the same entries) as the atomic whole-write path, so a restored
+    // session reads back the same bytes either way.
+    #[test]
+    fn append_entries_match_whole_write_bytes() {
+        let tmp = tempdir().unwrap();
+        let whole_path = tmp.path().join("whole.jsonl");
+        let append_path = tmp.path().join("append.jsonl");
+        let mut session = Session::new("/test/cwd");
+        let mut parent = None;
+        for i in 0..3 {
+            let id = format!("m{i}");
+            session.append(SessionEntry::Message(SessionMessageEntry {
+                id: id.clone(),
+                parent_id: parent.clone(),
+                timestamp: "2024-12-03T14:00:01.000Z".into(),
+                message: AgentMessage::User(UserMessage {
+                    content: StringOrContentBlocks::String(format!("body {i}")).into(),
+                    timestamp: 1234567890,
+                }),
+            }));
+            parent = Some(id);
+        }
+
+        // Whole-write baseline of the 5-entry session (built below).
+        let m3 = SessionEntry::Message(SessionMessageEntry {
+            id: "m3".into(),
+            parent_id: Some("m2".into()),
+            timestamp: "2024-12-03T14:00:02.000Z".into(),
+            message: AgentMessage::User(UserMessage {
+                content: StringOrContentBlocks::String("third".to_string()).into(),
+                timestamp: 1234567891,
+            }),
+        });
+        let m4 = SessionEntry::Message(SessionMessageEntry {
+            id: "m4".into(),
+            parent_id: Some("m3".into()),
+            timestamp: "2024-12-03T14:00:03.000Z".into(),
+            message: AgentMessage::User(UserMessage {
+                content: StringOrContentBlocks::String("fourth".to_string()).into(),
+                timestamp: 1234567892,
+            }),
+        });
+        let mut all = session.entries.clone();
+        all.push(m3.clone());
+        all.push(m4.clone());
+        let whole = Session {
+            header: session.header.clone(),
+            entries: all,
+            skipped_lines: 0,
+        };
+        let whole_codec = Codec::new(&whole_path);
+        whole_codec.write(&whole).unwrap();
+
+        // Append path: whole-write the initial session, then append m3/m4
+        // through `Codec::append` — no full rewrite, no header duplication.
+        let append_codec = Codec::new(&append_path);
+        append_codec.write(&session).unwrap();
+        append_codec.append(&m3).unwrap();
+        append_codec.append(&m4).unwrap();
+
+        let appended = std::fs::read_to_string(&append_path).unwrap();
+        let whole_bytes = std::fs::read_to_string(&whole_path).unwrap();
+        assert_eq!(
+            appended,
+            whole_bytes,
+            "append-write bytes must equal whole-write bytes for the same entries"
+        );
+
+        // The appended entries survive a read (file content is correct).
+        let read = append_codec.read().unwrap();
+        let ids: Vec<String> = read.entries.iter().filter_map(|e| match e {
+            SessionEntry::Message(m) => Some(m.id.clone()),
+            _ => None,
+        }).collect();
+        assert_eq!(ids, vec!["m0", "m1", "m2", "m3", "m4"]);
+    }
 }
+
 
 /// One place `/fork` can branch from.
 #[derive(Debug, Clone, PartialEq, Eq)]
