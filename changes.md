@@ -94,3 +94,22 @@ none
 ## Blocked (P1-4)
 none
 
+
+# P3-11 workflow 离线/真实双轨契约对齐（补充记录）
+## 改了什么
+- `crates/nini-core/src/gate.rs:544` | 新增 `validate_dual_track` 确定性校验函数（与 `validate_budget` 同级），作为双轨共享的确定性契约校验面：校验计划能通过确定性内核全部检查（离线构造计划与真实产出计划共享同一确定性结论），返回 `Vec<Violation>`，返回空即双轨契约满足。 | 步骤: P3-11 | 理由: requirement「接入 gate.rs 的确定性校验面」。
+- `crates/nini-core/src/gate.rs:604` | `validate()` 的六项检查列表保持不变（不合并 D1，避免重复计数改变既有违规输出）。 | 步骤: P3-11 | 理由: 约束「行为不变：不改变 workflow 现有调度逻辑」。
+- `crates/nini-core/src/workflow.rs:1769` | 新增 `assert_dual_track_contract(plan, limits)` 纯断言入口（两条路径共用同一组契约断言），委托 `gate::validate_dual_track`。 | 步骤: P3-11 | 理由: requirement「为两条路径补同一组契约断言」。
+- `crates/nini-core/src/workflow.rs:796` | 离线 `run_pipeline` 的确定性门禁步骤由内联 `gate::validate` 改为调用共享断言 `assert_dual_track_contract`（错误信息格式不变，仍 Stopped）。 | 步骤: P3-11 | 理由: requirement「为两条路径补同一组契约断言」。
+- `crates/nini-core/src/workflow.rs:945` | 真实 `run_pipeline_with_provider` 的 4a 确定性内核步骤同样改为调用共享断言 `assert_dual_track_contract`。 | 步骤: P3-11 | 理由: requirement「为两条路径补同一组契约断言」。
+- `crates/nini-core/src/workflow.rs:1031` | 真实路径 gate 模型审后「修订计划再校验」步骤同样改为调用共享断言 `assert_dual_track_contract`。 | 步骤: P3-11 | 理由: requirement「为两条路径补同一组契约断言」。
+- `crates/nini-core/src/workflow.rs:2335` | 新增测试 `dual_track_contract_shared_between_offline_and_real_paths`，锁住离线与真实路径共享同一契约（好计划通过、坏计划触发 D1 阻断）。 | 步骤: P3-11 | 理由: requirement「新增测试锁住「离线与真实路径共享同一契约」」。
+- `crates/nini-core/src/gate.rs:883` | 新增测试 `dual_track_contract_passes_for_good_plan` / `dual_track_contract_blocks_for_plan_missing_assert_field`，锁住 D1 校验面。 | 步骤: P3-11 | 理由: requirement「核心 lib 测试通过」+ DoD「双轨契约断言就位」。
+
+## 验证结果（P3-11）
+- `cargo check --workspace -q` → 退出码 0 → 编译通过（无 workflow/gate 新增 warning；仅见 agent/types.rs、Cargo.toml 的既有 warning）。
+- `cargo test -p nini-core --lib -q` → 退出码 0 → `402 passed; 0 failed`（基线 399 + 新增 3）。
+- 新增测试筛选复跑 `cargo test -p nini-core --lib -q dual_track` → 退出码 0 → `3 passed`。
+
+## Blocked（P3-11）
+- 无。计划 P3-11 的全部改动（gate.rs + workflow.rs）均已按计划执行完成，验证全绿，无计划外未做项。

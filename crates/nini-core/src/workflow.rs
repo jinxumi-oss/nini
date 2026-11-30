@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::agent::{Agent, RunConfig};
 use crate::agent_roles::{get as get_role, RoleKind};
-use crate::gate::{self, BudgetLimits, ChangeUnit, Plan, Verdict};
+use crate::gate::{self, BudgetLimits, ChangeUnit, Plan};
 use crate::provider::{Provider, Usage};
 use crate::tool::ToolRegistry;
 use crate::AgentMessage;
@@ -792,21 +792,18 @@ impl WorkflowEngine {
             ParseResult::Err(e) => return WorkflowResult::Failed(format!("计划解析失败: {e}")),
         };
 
-        // gate 确定性内核
-        match gate::validate(&plan, &self.config.budget) {
-            Verdict::Pass => {}
-            Verdict::Blockers(violations) => {
-                let msg = format!(
-                    "计划结构校验未通过，存在 {} 条违规：\n{}",
-                    violations.len(),
-                    violations
-                        .iter()
-                        .map(|v| format!("  [{}] {}", v.rule, v.reason))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                );
-                return WorkflowResult::Stopped(msg);
-            }
+        // gate 确定性内核（双轨共享契约断言：离线与真实共用同一组，防「离线绿、真实红」盲区）
+        let dual_violations = assert_dual_track_contract(&plan, &self.config.budget);
+        if !dual_violations.is_empty() {
+            let msg = format!
+                ("计划结构校验未通过，存在 {} 条违规：\n{}",
+                 dual_violations.len(),
+                 dual_violations
+                     .iter()
+                     .map(|v| format!("  [{}] {}", v.rule, v.reason))
+                     .collect::<Vec<_>>()
+                     .join("\n"));
+            return WorkflowResult::Stopped(msg);
         }
 
         // worker（离线）
@@ -941,21 +938,19 @@ impl WorkflowEngine {
         };
 
         // 4. gate：确定性内核审结构 → 模型审方向。
-        // 4a. 确定性内核
-        match gate::validate(&plan, &self.config.budget) {
-            Verdict::Pass => {}
-            Verdict::Blockers(violations) => {
-                let msg = format!(
-                    "计划结构校验未通过，存在 {} 条违规：\n{}",
-                    violations.len(),
-                    violations
-                        .iter()
-                        .map(|v| format!("  [{}] {}", v.rule, v.reason))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                );
-                return WorkflowResult::Stopped(msg);
-            }
+        // 4a. 确定性内核（双轨共享契约断言：离线与真实共用同一组，防「离线绿、真实红」盲区）
+        let dual_violations = assert_dual_track_contract(&plan, &self.config.budget);
+        if !dual_violations.is_empty() {
+            let msg = format!(
+                "计划结构校验未通过，存在 {} 条违规：\n{}",
+                dual_violations.len(),
+                dual_violations
+                    .iter()
+                    .map(|v| format!("  [{}] {}", v.rule, v.reason))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
+            return WorkflowResult::Stopped(msg);
         }
 
         // 4b. gate 模型审方向（minimal 档跳过，仅保留确定性内核结构校验）。
@@ -1027,11 +1022,12 @@ impl WorkflowEngine {
                         return WorkflowResult::Stopped(format!("修订计划解析失败: {e}"))
                     }
                 };
-                // 确定性内核再校验一次
-                if let Verdict::Blockers(violations) = gate::validate(&plan, &self.config.budget) {
+                // 确定性内核再校验一次（双轨共享契约断言：离线与真实共用同一组）
+                let dual_violations = assert_dual_track_contract(&plan, &self.config.budget);
+                if !dual_violations.is_empty() {
                     let msg = format!(
                         "修订后计划结构校验未通过：\n{}",
-                        violations
+                        dual_violations
                             .iter()
                             .map(|v| format!("  [{}] {}", v.rule, v.reason))
                             .collect::<Vec<_>>()
@@ -1773,6 +1769,20 @@ pub fn evaluate_contract(input: &ContractInput) -> ContractVerdict {
     ContractVerdict::Pass
 }
 
+/// 双轨共享契约断言（workflow 核心契约，离线与真实两条路径共用同一组）。
+///
+/// 离线模式（`run_pipeline`，workflow.rs:758-759 注释自述）不调用真实模型、仅验证控制流，
+/// 与真实模式（`run_pipeline_with_provider`）路径分离，存在「离线绿、真实红」盲区。
+///
+/// 两条路径必须执行**同一组**契约断言：计划必须通过确定性内核（结构/契约/预算/追溯/回滚/
+/// 单元结构）——即离线构造的计划与真实产出的计划共享同一确定性结论。
+///
+/// 本函数为纯断言入口，两条路径在确定性门禁阶段统一调用，行为由 `gate::validate_dual_track`
+///（gate.rs `validate_budget` 同级确定性校验面）决定，不改变既有调度逻辑。
+pub fn assert_dual_track_contract(plan: &Plan, limits: &BudgetLimits) -> Vec<gate::Violation> {
+    gate::validate_dual_track(plan, limits)
+}
+
 // ──────────────────────────────────────────────────────────────────────────────
 // 调度状态机（M4，纯函数化）
 // ──────────────────────────────────────────────────────────────────────────────
@@ -2320,6 +2330,31 @@ mod tests {
         assert_eq!(plan.units.len(), 2);
         assert_eq!(plan.units[1].depends_on, vec!["u1"]);
         assert_eq!(plan.units[1].parallel_group, Some("group1".to_string()));
+    }
+
+    // ── P3-11 双轨契约断言（离线 / 真实两条路径共享同一组）──
+
+    #[test]
+    fn dual_track_contract_shared_between_offline_and_real_paths() {
+        // 同一份计划：两条路径（离线 run_pipeline / 真实 run_pipeline_with_provider）
+        // 必须执行同一组契约断言（assert_dual_track_contract），结论一致，
+        // 消除「离线绿、真实红」盲区。
+        let good_text = "# 计划\n\n## 信息\n- 需求：修复 main 模块\n\n## 变更\n\n### 单元 u1\n- 读取: src/main.rs\n- 写入: src/main.rs\n- 假设: 结构不变\n- 证据: 需求原文\n- 复现断言: cargo test\n- 回滚: git checkout src/main.rs\n- 验收: 测试通过\n";
+        let plan = match parse_plan(good_text) {
+            ParseResult::Ok(p) => p,
+            ParseResult::Err(e) => panic!("解析失败: {e}"),
+        };
+
+        let good_violations = assert_dual_track_contract(&plan, &BudgetLimits::default());
+        assert!(good_violations.is_empty(), "好计划应通过双轨共享契约断言: {:?}", good_violations);
+
+        // 坏计划（缺复现断言）：两条路径共享断言必须给出一致阻断，不能只在线路绿。
+        let mut bad = plan;
+        bad.units[0].reproduce_assert.clear();
+        let bad_violations = assert_dual_track_contract(&bad, &BudgetLimits::default());
+        assert!(!bad_violations.is_empty(), "坏计划应触发双轨契约断言");
+        assert!(bad_violations.iter().any(|v| v.rule == "D1"),
+            "坏计划应触发 D1 双轨契约违规: {:?}", bad_violations);
     }
 
     #[test]
