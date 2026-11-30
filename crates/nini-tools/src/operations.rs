@@ -49,11 +49,24 @@ pub struct ExecOutcome {
 /// the same sync, blocking semantics the TUI's `!cmd` already
 /// relied on. Extensions / remote backends can swap in their own
 /// impl (SSH, sandbox, mock) by replacing the registry field.
+///
+/// v1.0 (P1-6): `exec` is an async function. The default impl delegates
+/// to the runner's async entry point, so the blocking wait is moved to a
+/// background thread and the trait's consumers (async tool backends) are
+/// not blocked for the child's life time; the returned `ExecOutcome` is
+/// identical to before.
 pub trait BashOperations: Send + Sync {
     /// Run `cmd` synchronously in `cwd`. Blocks the caller for up
     /// to `timeout_ms` milliseconds. Pass `0` to disable the
-    /// timeout (use with care — the TUI will hang).
-    fn exec(&self, cmd: &str, cwd: &Path, timeout_ms: u64) -> io::Result<ExecOutcome>;
+    /// timeout (use with care — the TUI will hang). The call is
+    /// dispatched to a blocking thread so the caller's async context
+    /// is not held during the child's run.
+    fn exec(
+        &self,
+        cmd: &str,
+        cwd: &Path,
+        timeout_ms: u64,
+    ) -> impl std::future::Future<Output = io::Result<ExecOutcome>>;
 
     /// Resolve `name` on `$PATH`. Returns the absolute path to
     /// the executable, or `None` if it isn't found. Used by the
@@ -77,9 +90,20 @@ pub trait BashOperations: Send + Sync {
 pub struct DefaultBashOperations;
 
 impl BashOperations for DefaultBashOperations {
-    fn exec(&self, cmd: &str, cwd: &Path, timeout_ms: u64) -> io::Result<ExecOutcome> {
+    async fn exec(
+        &self,
+        cmd: &str,
+        cwd: &Path,
+        timeout_ms: u64,
+    ) -> io::Result<ExecOutcome> {
+        // v1.0 (P1-6): the child run is awaited on the runner's async
+        // entry point, which runs the blocking wait on a background thread.
+        // The returned `ExecOutcome` is byte-for-byte the same as before —
+        // same output, stderr, exit code, duration, ok, timed_out.
         let mut runner = crate::bash_runner::BashRunner::new();
-        let r = runner.run_blocking_with_timeout(cmd, cwd, timeout_ms);
+        let r = runner
+            .run_blocking_with_timeout_async(cmd.to_string(), cwd.to_path_buf(), timeout_ms)
+            .await;
         Ok(ExecOutcome {
             output: r.output,
             stderr: r.stderr,
@@ -188,12 +212,13 @@ mod tests {
         assert!(bash_which("definitely-not-a-real-binary-xyzzy").is_none());
     }
 
-    #[test]
-    fn default_bash_operations_can_echo() {
+    #[tokio::test]
+    async fn default_bash_operations_can_echo() {
         let ops = DefaultBashOperations;
         let cwd = std::path::PathBuf::from("/tmp");
         let outcome = ops
             .exec("echo HELLO", &cwd, 5000)
+            .await
             .expect("exec should succeed");
         assert!(outcome.output.contains("HELLO"));
         assert_eq!(outcome.exit_code, Some(0));
@@ -201,32 +226,37 @@ mod tests {
         assert!(!outcome.timed_out);
     }
 
-    #[test]
-    fn default_bash_operations_captures_nonzero_exit() {
+    #[tokio::test]
+    async fn default_bash_operations_captures_nonzero_exit() {
         let ops = DefaultBashOperations;
         let cwd = std::path::PathBuf::from("/tmp");
-        let outcome = ops.exec("exit 7", &cwd, 5000).expect("exec should succeed");
+        let outcome = ops
+            .exec("exit 7", &cwd, 5000)
+            .await
+            .expect("exec should succeed");
         assert_eq!(outcome.exit_code, Some(7));
         assert!(!outcome.ok);
     }
 
-    #[test]
-    fn default_bash_operations_separates_stderr() {
+    #[tokio::test]
+    async fn default_bash_operations_separates_stderr() {
         let ops = DefaultBashOperations;
         let cwd = std::path::PathBuf::from("/tmp");
         let outcome = ops
             .exec("echo OOPS >&2", &cwd, 5000)
+            .await
             .expect("exec should succeed");
         assert!(outcome.stderr.contains("OOPS"));
         assert!(outcome.output.is_empty());
     }
 
-    #[test]
-    fn default_bash_operations_timeout_kills_command() {
+    #[tokio::test]
+    async fn default_bash_operations_timeout_kills_command() {
         let ops = DefaultBashOperations;
         let cwd = std::path::PathBuf::from("/tmp");
         let outcome = ops
             .exec("sleep 30", &cwd, 500)
+            .await
             .expect("exec should succeed");
         assert!(outcome.timed_out, "expected timed_out, got: {outcome:?}");
         assert!(outcome.duration_ms < 5000);
@@ -265,7 +295,12 @@ mod tests {
         canned_exit: Option<i32>,
     }
     impl BashOperations for MockBash {
-        fn exec(&self, _cmd: &str, _cwd: &Path, _timeout_ms: u64) -> io::Result<ExecOutcome> {
+        async fn exec(
+            &self,
+            _cmd: &str,
+            _cwd: &Path,
+            _timeout_ms: u64,
+        ) -> io::Result<ExecOutcome> {
             Ok(ExecOutcome {
                 output: self.canned_output.clone(),
                 stderr: String::new(),
@@ -297,14 +332,17 @@ mod tests {
         }
     }
 
-    #[test]
-    fn mock_bash_operations_returns_canned_response() {
+    #[tokio::test]
+    async fn mock_bash_operations_returns_canned_response() {
         let mock = MockBash {
             canned_output: "mocked stdout\n".into(),
             canned_exit: Some(0),
         };
         let cwd = std::path::PathBuf::from("/tmp");
-        let outcome = mock.exec("anything", &cwd, 1000).expect("exec");
+        let outcome = mock
+            .exec("anything", &cwd, 1000)
+            .await
+            .expect("exec");
         assert_eq!(outcome.output, "mocked stdout\n");
         assert_eq!(outcome.exit_code, Some(0));
         assert!(outcome.ok);

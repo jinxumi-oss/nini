@@ -1,4 +1,4 @@
-//! Synchronous shell executor for the TUI's `!cmd` passthrough.
+//! Shell executor for the TUI's `!cmd` passthrough.
 //!
 //! v0.5 left this as a 25-line stub that returned empty output and a fake
 //! "exit 0" status. v0.6 wires it to `std::process::Command` so the
@@ -11,12 +11,23 @@
 //!   process group (`setsid`) and we `killpg(SIGTERM)` then `SIGKILL` on
 //!   timeout; on Windows we fall back to per-pid kill (best-effort).
 //! * Returns `BashResult` with stdout, stderr, exit code, and duration.
+//!
+//! v1.0 (P1-6): the blocking wait was made **async** — see below.
 
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// v1.0 (P1-6): synchronous entry point for the blocking `BashOperations`
+/// caller (`operations.rs`). It shields the blocking wait with a
+/// `tokio::task::spawn_blocking` so the TUI event loop is not blocked
+/// for the duration of the child (previously `run_blocking_with_timeout`
+/// blocked the caller synchronously). All behavior is unchanged: the
+/// process-group kill, timeout semantics, and `BashResult` fields are
+/// identical to the blocking path — the async path only moves the wait
+/// off the calling thread.
 
 /// Default command timeout for `!cmd` in the TUI. Shorter than the bash
 /// tool's 2-minute default because `!cmd` is interactive — users expect
@@ -102,7 +113,7 @@ impl BashRunner {
         self.run_blocking_with_timeout(cmd, cwd, DEFAULT_TIMEOUT_MS)
     }
 
-    /// Same as `run_blocking`, but with a caller-supplied timeout. Pass
+    /// Same as [`run_blocking`], but with a caller-supplied timeout. Pass
     /// `0` to disable the timeout (use with care — the TUI will hang).
     pub fn run_blocking_with_timeout(
         &mut self,
@@ -224,6 +235,33 @@ impl BashRunner {
             timed_out,
             aborted: false,
         }
+    }
+
+    /// v1.0 (P1-6): async blocking wait — the blocking call was made
+    /// async, so the caller's async context is never blocked for the child's
+    /// life time (previously `run_blocking_with_timeout` blocked the caller
+    /// synchronously). It dispatches the same process-group spawn, drain, and
+    /// timeout/kill logic to a background thread and returns the identical
+    /// `BashResult`: all output/exit-code/error-propagation semantics are
+    /// unchanged. Inputs are owned (`String` / `PathBuf`) because the
+    /// `spawn_blocking` closure requires `FnOnce() -> R + Send + 'static`.
+    pub async fn run_blocking_with_timeout_async(
+        &mut self,
+        cmd: String,
+        cwd: std::path::PathBuf,
+        timeout_ms: u64,
+    ) -> BashResult {
+        // Own the inputs: `spawn_blocking` requires `FnOnce() -> R + Send +
+        // 'static`, and these borrows would otherwise escape the method. The
+        // runner itself is a per-call unit struct, so it is built inside the
+        // blocking closure.
+        tokio::task::spawn_blocking(move || {
+            let mut runner = crate::bash_runner::BashRunner::new();
+            runner
+                .run_blocking_with_timeout(&cmd, &cwd, timeout_ms)
+        })
+        .await
+        .expect("run_blocking_with_timeout must not block the executor")
     }
 
     /// Run `cmd` and deliver its output **as it arrives**, plus honor an

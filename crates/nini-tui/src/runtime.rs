@@ -26,6 +26,16 @@ use std::io::{stdout, Stdout};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Notify;
+
+/// P1-5 (frame throttling): minimum interval between two actual frame
+/// redraws (`terminal.draw` calls). State updates stay immediate — only
+/// the full redraw is coalesced into this beat, so streaming events keep
+/// repainting state (cheap snapshot + clone) but never flood the terminal
+/// buffer with a full redraw per event.
+/// 16 ms keeps 60 fps responsiveness for interactive key/mouse input;
+/// it is also a conservative ceiling for the streaming path.
+const FRAME_THROTTLE_MS: u64 = 16;
+
 use tokio::task::JoinHandle;
 
 /// Handle to the live TUI state, shared between the runtime loop and the
@@ -1006,6 +1016,14 @@ async fn run_loop(
     editor_poll_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     editor_poll_tick.tick().await;
 
+    // P1-5: render frame throttling. Tracks the ms since the last actual
+    // `terminal.draw`; the frame is coalesced into a `FRAME_THROTTLE_MS`
+    // beat. State updates are applied immediately in the event handlers;
+    // only this draw is deferred/merged, so streaming bursts cannot flood
+    // the terminal buffer. Key/mouse input responsiveness is unchanged at
+    // 16 ms (below one normal frame).
+    let mut last_draw_ms = now_ms();
+
     // Selector state lives outside AppState so we can keep AppState Clone-able.
     let mut active_selector: Option<Box<dyn crate::selector::SelectorState + Send>> = None;
     let mut selector_query: String = String::new();
@@ -1116,8 +1134,13 @@ async fn run_loop(
             .map(|s| s.state_selected())
             .unwrap_or(0);
 
-        terminal.draw(|f| {
-            render_frame_with_theme(f, &snapshot, &theme);
+        // P1-5: only actually draw once every FRAME_THROTTLE_MS; between
+        // draws, the loop keeps handling events immediately (state
+        // updates land on the beat, not on the event).
+        if now_ms().saturating_sub(last_draw_ms) >= FRAME_THROTTLE_MS {
+            last_draw_ms = now_ms();
+            terminal.draw(|f| {
+                render_frame_with_theme(f, &snapshot, &theme);
             // Overlay the selector panel if active. Crucially, the
             // selector only covers the *transcript* area — never the
             // input bar or footer. v0.5 used `height = area.height - 4`
@@ -1153,7 +1176,8 @@ async fn run_loop(
                     selector_empty_message.clone(),
                 );
             }
-        })?;
+            })?;
+        }
 
         let done = Arc::new(Notify::new()); // per-iteration done signal
         let done_for_select = done.clone();
