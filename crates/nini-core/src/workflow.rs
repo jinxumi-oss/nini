@@ -256,18 +256,48 @@ pub struct RouteSignals {
 /// 看起来简单就自动降级——判断简单与否是模型的职责，路由函数只认显式信号。
 pub fn route_workflow(requirement: &str) -> WorkflowTier {
     let lower = requirement.to_lowercase();
-    let high_risk = contains_any(&lower, &[
-        "高风险", "不可逆", "核心模块", "核心链路", "关键路径", "生产事故", "紧急回滚",
-        "production", "critical", "irreversible",
-    ]);
-    let root_cause_clear = contains_any(&lower, &[
-        "根因明确", "已定位", "定位明确", "问题明确", "原因清楚", "root cause clear",
-        "root-cause clear", "clearly identified",
-    ]);
-    let trivial = contains_any(&lower, &[
-        "小改", "简单", "低风险", "微调", "文档", "注释", "typo",
-        "trivial", "small change",
-    ]);
+    let high_risk = contains_any(
+        &lower,
+        &[
+            "高风险",
+            "不可逆",
+            "核心模块",
+            "核心链路",
+            "关键路径",
+            "生产事故",
+            "紧急回滚",
+            "production",
+            "critical",
+            "irreversible",
+        ],
+    );
+    let root_cause_clear = contains_any(
+        &lower,
+        &[
+            "根因明确",
+            "已定位",
+            "定位明确",
+            "问题明确",
+            "原因清楚",
+            "root cause clear",
+            "root-cause clear",
+            "clearly identified",
+        ],
+    );
+    let trivial = contains_any(
+        &lower,
+        &[
+            "小改",
+            "简单",
+            "低风险",
+            "微调",
+            "文档",
+            "注释",
+            "typo",
+            "trivial",
+            "small change",
+        ],
+    );
 
     // 1. 高风险/不可逆 → Full（安全优先）
     if high_risk {
@@ -546,13 +576,9 @@ pub async fn run_role_with_budget(
                     // 无 shared 时 wf 为空，用空累计，仅触发单元级/墙钟
                     let empty_wf = WorkflowUsage::default();
                     let wf_ref = wf.as_ref().unwrap_or(&empty_wf);
-                    if let Some(reason) = budget_exceeded(
-                        role_turns,
-                        role_tokens,
-                        b,
-                        wf_ref,
-                        start.elapsed(),
-                    ) {
+                    if let Some(reason) =
+                        budget_exceeded(role_turns, role_tokens, b, wf_ref, start.elapsed())
+                    {
                         over_budget = Some(reason);
                         break;
                     }
@@ -795,14 +821,15 @@ impl WorkflowEngine {
         // gate 确定性内核（双轨共享契约断言：离线与真实共用同一组，防「离线绿、真实红」盲区）
         let dual_violations = assert_dual_track_contract(&plan, &self.config.budget);
         if !dual_violations.is_empty() {
-            let msg = format!
-                ("计划结构校验未通过，存在 {} 条违规：\n{}",
-                 dual_violations.len(),
-                 dual_violations
-                     .iter()
-                     .map(|v| format!("  [{}] {}", v.rule, v.reason))
-                     .collect::<Vec<_>>()
-                     .join("\n"));
+            let msg = format!(
+                "计划结构校验未通过，存在 {} 条违规：\n{}",
+                dual_violations.len(),
+                dual_violations
+                    .iter()
+                    .map(|v| format!("  [{}] {}", v.rule, v.reason))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
             return WorkflowResult::Stopped(msg);
         }
 
@@ -961,10 +988,11 @@ impl WorkflowEngine {
         let mut minimal_gate_skipped = false;
         if !self.config.tier.skip_gate_model_review() {
             let gate_provider = providers.gate.clone();
-            let mut gate_agent = match build_role_agent(RoleKind::Gate, gate_provider, tools.clone()) {
-                Some(a) => a,
-                None => return WorkflowResult::Failed("无法构建 gate agent".into()),
-            };
+            let mut gate_agent =
+                match build_role_agent(RoleKind::Gate, gate_provider, tools.clone()) {
+                    Some(a) => a,
+                    None => return WorkflowResult::Failed("无法构建 gate agent".into()),
+                };
             let gate_prompt = format!(
                 "任务需求：\n{}\n\n请审查以下计划，判断方向是否正确、分解是否合理。\n\n计划内容：\n{}",
                 requirement, plan_out.text
@@ -989,12 +1017,14 @@ impl WorkflowEngine {
                     ));
                 }
                 // 简化处理：本轮将问题反馈给 planner 重做，最多 1 轮
-                let mut planner_agent2 =
-                    match build_role_agent(RoleKind::Planner, providers.planner.clone(), tools.clone())
-                    {
-                        Some(a) => a,
-                        None => return WorkflowResult::Failed("无法构建 planner agent（修订）".into()),
-                    };
+                let mut planner_agent2 = match build_role_agent(
+                    RoleKind::Planner,
+                    providers.planner.clone(),
+                    tools.clone(),
+                ) {
+                    Some(a) => a,
+                    None => return WorkflowResult::Failed("无法构建 planner agent（修订）".into()),
+                };
                 let revise_prompt = format!(
                     "任务需求：\n{}\n\n上一轮计划存在以下问题，请修订计划：\n{}\n\n请输出修订后的完整计划，严格使用规定格式。",
                     requirement, issues
@@ -1043,7 +1073,13 @@ impl WorkflowEngine {
 
         // 5. worker：按依赖拓扑 + 并行组调度执行（带工作区哨兵 + M2 预算看门狗）。
         let changes = match self
-            .run_workers(&plan, &providers, tools.clone(), &task_dir, Some(shared_budget.clone()))
+            .run_workers(
+                &plan,
+                &providers,
+                tools.clone(),
+                &task_dir,
+                Some(shared_budget.clone()),
+            )
             .await
         {
             Ok(c) => c,
@@ -1082,7 +1118,13 @@ impl WorkflowEngine {
         }
 
         // 7. report（minimal 档跳过 gate 模型审时，报告中说明自动执行判据）。
-        self.write_report(&task_dir, requirement, &plan, &verify_out.text, minimal_gate_skipped);
+        self.write_report(
+            &task_dir,
+            requirement,
+            &plan,
+            &verify_out.text,
+            minimal_gate_skipped,
+        );
         WorkflowResult::Completed(format!(
             "任务 `{task_id}` 已完成，交付物在 {}",
             task_dir.display()
@@ -1154,7 +1196,11 @@ impl WorkflowEngine {
                     .filter(|wa| u_b.files_writes.iter().any(|wb| wa.as_str() == wb.as_str()))
                     .collect();
                 if !overlap.is_empty() {
-                    let files = overlap.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ");
+                    let files = overlap
+                        .iter()
+                        .map(|s| s.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     return Some(format!(
                         "并行组操作隔离冲突：单元 {} 与 {} 均声明写入文件 [{}]，并发会相互覆盖（§5.2.4 操作隔离）",
                         u_a.id, u_b.id, files
@@ -1313,25 +1359,21 @@ impl WorkflowEngine {
                             stop_reason: out.stop_reason.clone(),
                         };
                         match evaluate_contract(&input) {
-                            ContractVerdict::Pass => {
-                                Ok((unit_id, out.text, writes))
+                            ContractVerdict::Pass => Ok((unit_id, out.text, writes)),
+                            ContractVerdict::Truncated(reason) => {
+                                Err(format!("单元 {} 截断（非契约违约）: {reason}", unit_id))
                             }
-                            ContractVerdict::Truncated(reason) => Err(format!(
-                                "单元 {} 截断（非契约违约）: {reason}",
-                                unit_id
-                            )),
                             ContractVerdict::MissingWrites(missing) => Err(format!(
                                 "单元 {} writes 后置不满足，缺失文件: {}",
-                                unit_id, missing.join(", ")
+                                unit_id,
+                                missing.join(", ")
                             )),
-                            ContractVerdict::WorkerFailed => Err(format!(
-                                "单元 {} 执行失败: {}",
-                                unit_id, out.error()
-                            )),
-                            ContractVerdict::MissingReads(_) => Err(format!(
-                                "单元 {} reads 前置不满足",
-                                unit_id
-                            )),
+                            ContractVerdict::WorkerFailed => {
+                                Err(format!("单元 {} 执行失败: {}", unit_id, out.error()))
+                            }
+                            ContractVerdict::MissingReads(_) => {
+                                Err(format!("单元 {} reads 前置不满足", unit_id))
+                            }
                         }
                     });
                 }
@@ -1508,9 +1550,7 @@ fn resolve_path(task_dir: &std::path::Path, p: &str) -> String {
 ///
 /// 纯函数，无 IO，可离线单测（§7.4 纯函数优先）。
 pub fn charged_tokens(usage: &Usage) -> u64 {
-    usage
-        .input_tokens
-        .saturating_add(usage.cache_read_tokens) as u64
+    usage.input_tokens.saturating_add(usage.cache_read_tokens) as u64
 }
 
 /// M2 工作流级 token 累计器。
@@ -1528,8 +1568,9 @@ impl WorkflowUsage {
     /// 累计一个岗位的 usage。
     pub fn add(&mut self, usage: &Usage) {
         self.input_tokens = self.input_tokens.saturating_add(usage.input_tokens as u64);
-        self.cache_read_tokens =
-            self.cache_read_tokens.saturating_add(usage.cache_read_tokens as u64);
+        self.cache_read_tokens = self
+            .cache_read_tokens
+            .saturating_add(usage.cache_read_tokens as u64);
         self.total_charged = self.total_charged.saturating_add(charged_tokens(usage));
     }
 
@@ -1550,9 +1591,7 @@ impl WorkflowUsage {
         UsageField {
             input_tokens: self.input_tokens,
             cache_read_tokens: self.cache_read_tokens,
-            note: format!(
-                "charged={}（input+cacheRead）", self.total_charged
-            ),
+            note: format!("charged={}（input+cacheRead）", self.total_charged),
         }
     }
 }
@@ -1597,17 +1636,18 @@ impl UnitBudget {
     ///
     /// 墙钟判定实际在 `budget_exceeded` 中通过 `elapsed` 完成，此函数为占位
     /// 辅助（未来可用于定时器驱动的提前取消）。
-    pub fn wall_clock_deadline(
-        &self,
-        _start: std::time::Instant,
-    ) -> Option<tokio::time::Instant> {
+    pub fn wall_clock_deadline(&self, _start: std::time::Instant) -> Option<tokio::time::Instant> {
         if self.max_wall_clock_s == 0 {
             None
         } else {
-            Some(tokio::time::Instant::now() + std::time::Duration::from_secs(0) + self.max_wall_clock_s.max(0) as u32 * std::time::Duration::from_secs(1)).map(|_| {
-                // 以 start 为基准计算截止
+            Some(
                 tokio::time::Instant::now()
-                    + std::time::Duration::from_secs(self.max_wall_clock_s)
+                    + std::time::Duration::from_secs(0)
+                    + self.max_wall_clock_s.max(0) as u32 * std::time::Duration::from_secs(1),
+            )
+            .map(|_| {
+                // 以 start 为基准计算截止
+                tokio::time::Instant::now() + std::time::Duration::from_secs(self.max_wall_clock_s)
             })
         }
     }
@@ -1669,17 +1709,13 @@ pub fn budget_exceeded(
     // 1. 单元级 turns
     if let Some(max) = budget.max_turns {
         if role_turns > max {
-            return Some(format!(
-                "单元级 turn 预算超限：{role_turns} > {max}"
-            ));
+            return Some(format!("单元级 turn 预算超限：{role_turns} > {max}"));
         }
     }
     // 2. 单元级 token
     if let Some(max) = budget.max_tokens {
         if role_tokens > max as u64 {
-            return Some(format!(
-                "单元级 token 预算超限：{role_tokens} > {max}"
-            ));
+            return Some(format!("单元级 token 预算超限：{role_tokens} > {max}"));
         }
     }
     // 3. 工作流级 token
@@ -1807,7 +1843,10 @@ pub enum UnitState {
 impl UnitState {
     /// 是否已终结（不会再变化）。
     pub fn is_terminal(self) -> bool {
-        matches!(self, UnitState::Completed | UnitState::Skipped | UnitState::Blocked)
+        matches!(
+            self,
+            UnitState::Completed | UnitState::Skipped | UnitState::Blocked
+        )
     }
     /// 是否已产出（可作下游依赖）。
     pub fn is_satisfied(self) -> bool {
@@ -1911,7 +1950,11 @@ impl ScheduleState {
     ///
     /// 条件：未终结 + 入度为 0 + requires 门禁通过。
     pub fn can_start(&self, unit: &ChangeUnit) -> bool {
-        let state = self.slot_states.get(&unit.id).copied().unwrap_or(UnitState::NotStarted);
+        let state = self
+            .slot_states
+            .get(&unit.id)
+            .copied()
+            .unwrap_or(UnitState::NotStarted);
         if state.is_terminal() || state == UnitState::Running {
             return false;
         }
@@ -1947,7 +1990,11 @@ impl ScheduleState {
             // 克隆依赖列表，释放对 self 的不可变借用后再做可变操作
             let deps = self.dependents.get(&id).cloned().unwrap_or_default();
             for dep in deps {
-                let s = self.slot_states.get(&dep).copied().unwrap_or(UnitState::NotStarted);
+                let s = self
+                    .slot_states
+                    .get(&dep)
+                    .copied()
+                    .unwrap_or(UnitState::NotStarted);
                 if s.is_terminal() || s == UnitState::Running {
                     continue;
                 }
@@ -1959,7 +2006,10 @@ impl ScheduleState {
                 };
                 let all_deps_terminal = unit.depends_on.iter().all(|d| {
                     matches!(
-                        self.slot_states.get(d).copied().unwrap_or(UnitState::NotStarted),
+                        self.slot_states
+                            .get(d)
+                            .copied()
+                            .unwrap_or(UnitState::NotStarted),
                         UnitState::Completed | UnitState::Skipped | UnitState::Blocked
                     )
                 });
@@ -1980,8 +2030,23 @@ impl ScheduleState {
     pub fn unstarted_report(&self, plan: &Plan) -> Vec<(String, UnitState)> {
         plan.units
             .iter()
-            .filter(|u| !self.slot_states.get(&u.id).copied().unwrap_or(UnitState::NotStarted).is_satisfied())
-            .map(|u| (u.id.clone(), self.slot_states.get(&u.id).copied().unwrap_or(UnitState::NotStarted)))
+            .filter(|u| {
+                !self
+                    .slot_states
+                    .get(&u.id)
+                    .copied()
+                    .unwrap_or(UnitState::NotStarted)
+                    .is_satisfied()
+            })
+            .map(|u| {
+                (
+                    u.id.clone(),
+                    self.slot_states
+                        .get(&u.id)
+                        .copied()
+                        .unwrap_or(UnitState::NotStarted),
+                )
+            })
             .collect()
     }
 }
@@ -2346,15 +2411,22 @@ mod tests {
         };
 
         let good_violations = assert_dual_track_contract(&plan, &BudgetLimits::default());
-        assert!(good_violations.is_empty(), "好计划应通过双轨共享契约断言: {:?}", good_violations);
+        assert!(
+            good_violations.is_empty(),
+            "好计划应通过双轨共享契约断言: {:?}",
+            good_violations
+        );
 
         // 坏计划（缺复现断言）：两条路径共享断言必须给出一致阻断，不能只在线路绿。
         let mut bad = plan;
         bad.units[0].reproduce_assert.clear();
         let bad_violations = assert_dual_track_contract(&bad, &BudgetLimits::default());
         assert!(!bad_violations.is_empty(), "坏计划应触发双轨契约断言");
-        assert!(bad_violations.iter().any(|v| v.rule == "D1"),
-            "坏计划应触发 D1 双轨契约违规: {:?}", bad_violations);
+        assert!(
+            bad_violations.iter().any(|v| v.rule == "D1"),
+            "坏计划应触发 D1 双轨契约违规: {:?}",
+            bad_violations
+        );
     }
 
     #[test]
@@ -2523,7 +2595,11 @@ mod tests {
     }
 
     /// 一个会报告指定计费 token 的 mock：用于 M3 预算看门狗单测触发 token 超限。
-    fn mock_with_usage(text: impl Into<String>, input_tokens: u32, cache_read_tokens: u32) -> Arc<dyn Provider> {
+    fn mock_with_usage(
+        text: impl Into<String>,
+        input_tokens: u32,
+        cache_read_tokens: u32,
+    ) -> Arc<dyn Provider> {
         Arc::new(MockUsageProvider {
             model: "mock-model".into(),
             text: text.into(),
@@ -3172,8 +3248,7 @@ mod tests {
 
     #[test]
     fn unit_report_from_verdict_skipped_has_reason() {
-        let r =
-            unit_report_from_verdict("u1", &[], &ContractVerdict::Truncated("length".into()));
+        let r = unit_report_from_verdict("u1", &[], &ContractVerdict::Truncated("length".into()));
         assert_eq!(r.status, "skipped");
         assert!(r.notes.contains("截断"));
     }
@@ -3362,626 +3437,697 @@ mod tests {
         });
         // 结论记录：可（同进程 abort 可硬杀，不引入子进程）
     }
-     // ── M4 调度状态机纯函数测试 ──────────────────────────────────────────
-     // 覆盖：requires 门禁（gate 未批准则 worker 不可启动）、skip/block 传播、
-     // 未跑单元诚实报告。停止条件 §M4。
+    // ── M4 调度状态机纯函数测试 ──────────────────────────────────────────
+    // 覆盖：requires 门禁（gate 未批准则 worker 不可启动）、skip/block 传播、
+    // 未跑单元诚实报告。停止条件 §M4。
 
-     /// 构造一个含执行类单元（有 writes）与纯侦察单元（无 writes）的计划。
-     fn m4_plan() -> Plan {
-         let mut plan = Plan::new();
-         plan.info = vec!["需求：M4 调度测试".into()];
-         let mut scout = ChangeUnit::new("u-scout");
-         scout.evidence = "已确认".into();
-         scout.rollback = "git checkout scout.rs".into();
-         // 无 writes：纯侦察单元，不受 requires 门禁约束
-         plan.units.push(scout);
-         let mut worker = ChangeUnit::new("u-worker");
-         worker.files_writes = vec!["worker.rs".into()];
-         worker.evidence = "已确认".into();
-         worker.rollback = "git checkout worker.rs".into();
-         plan.units.push(worker);
-         plan
-     }
+    /// 构造一个含执行类单元（有 writes）与纯侦察单元（无 writes）的计划。
+    fn m4_plan() -> Plan {
+        let mut plan = Plan::new();
+        plan.info = vec!["需求：M4 调度测试".into()];
+        let mut scout = ChangeUnit::new("u-scout");
+        scout.evidence = "已确认".into();
+        scout.rollback = "git checkout scout.rs".into();
+        // 无 writes：纯侦察单元，不受 requires 门禁约束
+        plan.units.push(scout);
+        let mut worker = ChangeUnit::new("u-worker");
+        worker.files_writes = vec!["worker.rs".into()];
+        worker.evidence = "已确认".into();
+        worker.rollback = "git checkout worker.rs".into();
+        plan.units.push(worker);
+        plan
+    }
 
-     /// requires 门禁：gate 未 APPROVED 时，有 writes 的执行类单元不可启动；
-     /// 无 writes 的纯侦察单元不受门禁约束。
-     #[test]
-     fn m4_requires_blocks_worker_when_gate_not_approved() {
-         let plan = m4_plan();
-         let sched = ScheduleState::new(&plan, false);
-         let ready = sched.ready_units(&plan);
-         assert!(ready.contains(&"u-scout".to_string()), "纯侦察单元应可启动: {ready:?}");
-         assert!(!ready.contains(&"u-worker".to_string()), "执行类单元应被 requires 挡住: {ready:?}");
-     }
+    /// requires 门禁：gate 未 APPROVED 时，有 writes 的执行类单元不可启动；
+    /// 无 writes 的纯侦察单元不受门禁约束。
+    #[test]
+    fn m4_requires_blocks_worker_when_gate_not_approved() {
+        let plan = m4_plan();
+        let sched = ScheduleState::new(&plan, false);
+        let ready = sched.ready_units(&plan);
+        assert!(
+            ready.contains(&"u-scout".to_string()),
+            "纯侦察单元应可启动: {ready:?}"
+        );
+        assert!(
+            !ready.contains(&"u-worker".to_string()),
+            "执行类单元应被 requires 挡住: {ready:?}"
+        );
+    }
 
-     /// requires 门禁：gate APPROVED 后，执行类单元也可启动。
-     #[test]
-     fn m4_requires_allows_worker_when_gate_approved() {
-         let plan = m4_plan();
-         let sched = ScheduleState::new(&plan, true);
-         let ready = sched.ready_units(&plan);
-         assert!(ready.contains(&"u-scout".to_string()));
-         assert!(ready.contains(&"u-worker".to_string()), "gate 批准后执行类单元应可启动: {ready:?}");
-     }
+    /// requires 门禁：gate APPROVED 后，执行类单元也可启动。
+    #[test]
+    fn m4_requires_allows_worker_when_gate_approved() {
+        let plan = m4_plan();
+        let sched = ScheduleState::new(&plan, true);
+        let ready = sched.ready_units(&plan);
+        assert!(ready.contains(&"u-scout".to_string()));
+        assert!(
+            ready.contains(&"u-worker".to_string()),
+            "gate 批准后执行类单元应可启动: {ready:?}"
+        );
+    }
 
-     /// 依赖门禁：有未满足依赖的单元不可启动，即使 gate 已批准。
-     #[test]
-     fn m4_dependency_not_satisfied_blocks_start() {
-         let mut plan = Plan::new();
-         plan.info = vec!["需求".into()];
-         let mut u1 = ChangeUnit::new("u1");
-         u1.files_writes = vec!["a.rs".into()];
-         u1.evidence = "已确认".into();
-         u1.rollback = "git checkout a.rs".into();
-         plan.units.push(u1);
-         let mut u2 = ChangeUnit::new("u2");
-         u2.files_writes = vec!["b.rs".into()];
-         u2.evidence = "已确认".into();
-         u2.rollback = "git checkout b.rs".into();
-         u2.depends_on = vec!["u1".into()];
-         plan.units.push(u2);
+    /// 依赖门禁：有未满足依赖的单元不可启动，即使 gate 已批准。
+    #[test]
+    fn m4_dependency_not_satisfied_blocks_start() {
+        let mut plan = Plan::new();
+        plan.info = vec!["需求".into()];
+        let mut u1 = ChangeUnit::new("u1");
+        u1.files_writes = vec!["a.rs".into()];
+        u1.evidence = "已确认".into();
+        u1.rollback = "git checkout a.rs".into();
+        plan.units.push(u1);
+        let mut u2 = ChangeUnit::new("u2");
+        u2.files_writes = vec!["b.rs".into()];
+        u2.evidence = "已确认".into();
+        u2.rollback = "git checkout b.rs".into();
+        u2.depends_on = vec!["u1".into()];
+        plan.units.push(u2);
 
-         let sched = ScheduleState::new(&plan, true);
-         let ready = sched.ready_units(&plan);
-         assert!(ready.contains(&"u1".to_string()), "无依赖单元应可启动");
-         assert!(!ready.contains(&"u2".to_string()), "依赖未满足应不可启动: {ready:?}");
+        let sched = ScheduleState::new(&plan, true);
+        let ready = sched.ready_units(&plan);
+        assert!(ready.contains(&"u1".to_string()), "无依赖单元应可启动");
+        assert!(
+            !ready.contains(&"u2".to_string()),
+            "依赖未满足应不可启动: {ready:?}"
+        );
 
-         // u1 完成后，u2 入度归零，可启动
-         let mut sched2 = ScheduleState::new(&plan, true);
-         sched2.complete("u1");
-         let ready2 = sched2.ready_units(&plan);
-         assert!(ready2.contains(&"u2".to_string()), "u1 完成后 u2 应可启动: {ready2:?}");
-     }
+        // u1 完成后，u2 入度归零，可启动
+        let mut sched2 = ScheduleState::new(&plan, true);
+        sched2.complete("u1");
+        let ready2 = sched2.ready_units(&plan);
+        assert!(
+            ready2.contains(&"u2".to_string()),
+            "u1 完成后 u2 应可启动: {ready2:?}"
+        );
+    }
 
-     /// skip 传播：某单元被跳过，其下游依赖单元递归标记为 Skipped。
-     #[test]
-     fn m4_skip_propagation_cascades_to_dependents() {
-         let mut plan = Plan::new();
-         plan.info = vec!["需求".into()];
-         let mut u1 = ChangeUnit::new("u1");
-         u1.files_writes = vec!["a.rs".into()];
-         u1.evidence = "已确认".into();
-         u1.rollback = "git checkout a.rs".into();
-         plan.units.push(u1);
-         let mut u2 = ChangeUnit::new("u2");
-         u2.files_writes = vec!["b.rs".into()];
-         u2.evidence = "已确认".into();
-         u2.rollback = "git checkout b.rs".into();
-         u2.depends_on = vec!["u1".into()];
-         plan.units.push(u2);
-         let mut u3 = ChangeUnit::new("u3");
-         u3.files_writes = vec!["c.rs".into()];
-         u3.evidence = "已确认".into();
-         u3.rollback = "git checkout c.rs".into();
-         u3.depends_on = vec!["u2".into()];
-         plan.units.push(u3);
+    /// skip 传播：某单元被跳过，其下游依赖单元递归标记为 Skipped。
+    #[test]
+    fn m4_skip_propagation_cascades_to_dependents() {
+        let mut plan = Plan::new();
+        plan.info = vec!["需求".into()];
+        let mut u1 = ChangeUnit::new("u1");
+        u1.files_writes = vec!["a.rs".into()];
+        u1.evidence = "已确认".into();
+        u1.rollback = "git checkout a.rs".into();
+        plan.units.push(u1);
+        let mut u2 = ChangeUnit::new("u2");
+        u2.files_writes = vec!["b.rs".into()];
+        u2.evidence = "已确认".into();
+        u2.rollback = "git checkout b.rs".into();
+        u2.depends_on = vec!["u1".into()];
+        plan.units.push(u2);
+        let mut u3 = ChangeUnit::new("u3");
+        u3.files_writes = vec!["c.rs".into()];
+        u3.evidence = "已确认".into();
+        u3.rollback = "git checkout c.rs".into();
+        u3.depends_on = vec!["u2".into()];
+        plan.units.push(u3);
 
-         let mut sched = ScheduleState::new(&plan, true);
-         sched.skip("u1");
-         let propagated = sched.propagate_skips(&plan);
-         assert!(propagated.contains(&"u2".to_string()), "u1 跳过应传播到 u2: {propagated:?}");
-         assert!(propagated.contains(&"u3".to_string()), "u2 跳过应继续传播到 u3: {propagated:?}");
-         assert_eq!(sched.slot_states["u1"], UnitState::Skipped);
-         assert_eq!(sched.slot_states["u2"], UnitState::Skipped);
-         assert_eq!(sched.slot_states["u3"], UnitState::Skipped);
-     }
+        let mut sched = ScheduleState::new(&plan, true);
+        sched.skip("u1");
+        let propagated = sched.propagate_skips(&plan);
+        assert!(
+            propagated.contains(&"u2".to_string()),
+            "u1 跳过应传播到 u2: {propagated:?}"
+        );
+        assert!(
+            propagated.contains(&"u3".to_string()),
+            "u2 跳过应继续传播到 u3: {propagated:?}"
+        );
+        assert_eq!(sched.slot_states["u1"], UnitState::Skipped);
+        assert_eq!(sched.slot_states["u2"], UnitState::Skipped);
+        assert_eq!(sched.slot_states["u3"], UnitState::Skipped);
+    }
 
-     /// skip 传播不误伤：有独立依赖的单元不被传播跳过。
-     #[test]
-     fn m4_skip_propagation_does_not_touch_independent_branches() {
-         let mut plan = Plan::new();
-         plan.info = vec!["需求".into()];
-         let mut u1 = ChangeUnit::new("u1");
-         u1.files_writes = vec!["a.rs".into()];
-         u1.evidence = "已确认".into();
-         u1.rollback = "git checkout a.rs".into();
-         plan.units.push(u1);
-         let mut u2 = ChangeUnit::new("u2");
-         u2.files_writes = vec!["b.rs".into()];
-         u2.evidence = "已确认".into();
-         u2.rollback = "git checkout b.rs".into();
-         u2.depends_on = vec!["u1".into()];
-         plan.units.push(u2);
-         let mut u3 = ChangeUnit::new("u3");
-         u3.files_writes = vec!["c.rs".into()];
-         u3.evidence = "已确认".into();
-         u3.rollback = "git checkout c.rs".into();
-         // u3 无依赖（独立分支），不应被 u1 的 skip 传播波及
-         plan.units.push(u3);
+    /// skip 传播不误伤：有独立依赖的单元不被传播跳过。
+    #[test]
+    fn m4_skip_propagation_does_not_touch_independent_branches() {
+        let mut plan = Plan::new();
+        plan.info = vec!["需求".into()];
+        let mut u1 = ChangeUnit::new("u1");
+        u1.files_writes = vec!["a.rs".into()];
+        u1.evidence = "已确认".into();
+        u1.rollback = "git checkout a.rs".into();
+        plan.units.push(u1);
+        let mut u2 = ChangeUnit::new("u2");
+        u2.files_writes = vec!["b.rs".into()];
+        u2.evidence = "已确认".into();
+        u2.rollback = "git checkout b.rs".into();
+        u2.depends_on = vec!["u1".into()];
+        plan.units.push(u2);
+        let mut u3 = ChangeUnit::new("u3");
+        u3.files_writes = vec!["c.rs".into()];
+        u3.evidence = "已确认".into();
+        u3.rollback = "git checkout c.rs".into();
+        // u3 无依赖（独立分支），不应被 u1 的 skip 传播波及
+        plan.units.push(u3);
 
-         let mut sched = ScheduleState::new(&plan, true);
-         sched.skip("u1");
-         let propagated = sched.propagate_skips(&plan);
-         assert!(propagated.contains(&"u2".to_string()));
-         assert!(!propagated.contains(&"u3".to_string()), "独立分支不应被传播: {propagated:?}");
-         assert_eq!(sched.slot_states["u3"], UnitState::NotStarted);
-     }
+        let mut sched = ScheduleState::new(&plan, true);
+        sched.skip("u1");
+        let propagated = sched.propagate_skips(&plan);
+        assert!(propagated.contains(&"u2".to_string()));
+        assert!(
+            !propagated.contains(&"u3".to_string()),
+            "独立分支不应被传播: {propagated:?}"
+        );
+        assert_eq!(sched.slot_states["u3"], UnitState::NotStarted);
+    }
 
-     /// 未跑单元诚实报告：返回所有非 Completed 单元的 (id, state)。
-     #[test]
-     fn m4_unstarted_report_is_honest() {
-         let plan = m4_plan();
-         let mut sched = ScheduleState::new(&plan, true);
-         sched.complete("u-scout");
-         let unstarted = sched.unstarted_report(&plan);
-         assert_eq!(unstarted.len(), 1, "应只报未跑单元: {unstarted:?}");
-         assert_eq!(unstarted[0].0, "u-worker");
-         assert_eq!(unstarted[0].1, UnitState::NotStarted);
-     }
+    /// 未跑单元诚实报告：返回所有非 Completed 单元的 (id, state)。
+    #[test]
+    fn m4_unstarted_report_is_honest() {
+        let plan = m4_plan();
+        let mut sched = ScheduleState::new(&plan, true);
+        sched.complete("u-scout");
+        let unstarted = sched.unstarted_report(&plan);
+        assert_eq!(unstarted.len(), 1, "应只报未跑单元: {unstarted:?}");
+        assert_eq!(unstarted[0].0, "u-worker");
+        assert_eq!(unstarted[0].1, UnitState::NotStarted);
+    }
 
-     /// 变异验证：requires 门禁缺失（gate_approved 误置 true）会让测试红——
-     /// 即测试确实在守门禁，而非假绿。这里验证门禁逻辑本身可被翻转。
-     #[test]
-     fn m4_requires_gate_is_controllable() {
-         let plan = m4_plan();
-         let sched_off = ScheduleState::new(&plan, false);
-         let sched_on = ScheduleState::new(&plan, true);
-         let unit_worker = &plan.units[1];
-         assert!(!sched_off.can_start(unit_worker), "gate 关时 worker 不可启动");
-         assert!(sched_on.can_start(unit_worker), "gate 开时 worker 可启动");
-     }
+    /// 变异验证：requires 门禁缺失（gate_approved 误置 true）会让测试红——
+    /// 即测试确实在守门禁，而非假绿。这里验证门禁逻辑本身可被翻转。
+    #[test]
+    fn m4_requires_gate_is_controllable() {
+        let plan = m4_plan();
+        let sched_off = ScheduleState::new(&plan, false);
+        let sched_on = ScheduleState::new(&plan, true);
+        let unit_worker = &plan.units[1];
+        assert!(
+            !sched_off.can_start(unit_worker),
+            "gate 关时 worker 不可启动"
+        );
+        assert!(sched_on.can_start(unit_worker), "gate 开时 worker 可启动");
+    }
 
-     /// when 修订分支：gate REVISE 后计划被替换，调度状态机应基于新计划重建。
-     #[test]
-     fn m4_schedule_rebuilds_on_new_plan() {
-         let plan_a = m4_plan();
-         let plan_b = m4_plan();
-         let sched_a = ScheduleState::new(&plan_a, true);
-         assert!(sched_a.ready_units(&plan_a).contains(&"u-worker".to_string()));
-         let sched_b = ScheduleState::new(&plan_b, true);
-         let ready_b = sched_b.ready_units(&plan_b);
-         assert!(ready_b.contains(&"u-worker".to_string()), "新计划的调度应正常");
-     }
+    /// when 修订分支：gate REVISE 后计划被替换，调度状态机应基于新计划重建。
+    #[test]
+    fn m4_schedule_rebuilds_on_new_plan() {
+        let plan_a = m4_plan();
+        let plan_b = m4_plan();
+        let sched_a = ScheduleState::new(&plan_a, true);
+        assert!(sched_a
+            .ready_units(&plan_a)
+            .contains(&"u-worker".to_string()));
+        let sched_b = ScheduleState::new(&plan_b, true);
+        let ready_b = sched_b.ready_units(&plan_b);
+        assert!(
+            ready_b.contains(&"u-worker".to_string()),
+            "新计划的调度应正常"
+        );
+    }
 
-     /// 完成单元后，已终结单元不再出现在 ready 列表中。
-     #[test]
-     fn m4_completed_unit_not_in_ready() {
-         let plan = m4_plan();
-         let mut sched = ScheduleState::new(&plan, true);
-         sched.complete("u-scout");
-         let ready = sched.ready_units(&plan);
-         assert!(!ready.contains(&"u-scout".to_string()), "已完成单元不应再出现在就绪列表: {ready:?}");
-         assert_eq!(sched.slot_states["u-scout"], UnitState::Completed);
-     }
+    /// 完成单元后，已终结单元不再出现在 ready 列表中。
+    #[test]
+    fn m4_completed_unit_not_in_ready() {
+        let plan = m4_plan();
+        let mut sched = ScheduleState::new(&plan, true);
+        sched.complete("u-scout");
+        let ready = sched.ready_units(&plan);
+        assert!(
+            !ready.contains(&"u-scout".to_string()),
+            "已完成单元不应再出现在就绪列表: {ready:?}"
+        );
+        assert_eq!(sched.slot_states["u-scout"], UnitState::Completed);
+    }
 
-     /// 变异验证：skip 传播缺失时，下游不会被标记——测试会红。
-     #[test]
-     fn m4_skip_state_terminal() {
-         let plan = m4_plan();
-         let mut sched = ScheduleState::new(&plan, true);
-         sched.skip("u-worker");
-         assert!(sched.slot_states["u-worker"].is_terminal(), "skip 后应终结");
-         assert!(!sched.slot_states["u-worker"].is_satisfied(), "skip 不等于满足");
-     }
+    /// 变异验证：skip 传播缺失时，下游不会被标记——测试会红。
+    #[test]
+    fn m4_skip_state_terminal() {
+        let plan = m4_plan();
+        let mut sched = ScheduleState::new(&plan, true);
+        sched.skip("u-worker");
+        assert!(sched.slot_states["u-worker"].is_terminal(), "skip 后应终结");
+        assert!(
+            !sched.slot_states["u-worker"].is_satisfied(),
+            "skip 不等于满足"
+        );
+    }
 
-     /// block 状态：依赖违约导致阻塞，未实际执行。
-     #[test]
-     fn m4_block_state_is_terminal_and_not_satisfied() {
-         let plan = m4_plan();
-         let mut sched = ScheduleState::new(&plan, true);
-         sched.block("u-worker");
-         assert!(sched.slot_states["u-worker"].is_terminal());
-         assert!(!sched.slot_states["u-worker"].is_satisfied());
-         let propagated = sched.propagate_skips(&plan);
-         assert!(propagated.is_empty());
-     }
+    /// block 状态：依赖违约导致阻塞，未实际执行。
+    #[test]
+    fn m4_block_state_is_terminal_and_not_satisfied() {
+        let plan = m4_plan();
+        let mut sched = ScheduleState::new(&plan, true);
+        sched.block("u-worker");
+        assert!(sched.slot_states["u-worker"].is_terminal());
+        assert!(!sched.slot_states["u-worker"].is_satisfied());
+        let propagated = sched.propagate_skips(&plan);
+        assert!(propagated.is_empty());
+    }
 
-     // ── M5 极短路径路由 + 三档工作流变体测试 ──────────────────────────
-     // 覆盖：route_workflow 各信号命中、默认、tier；变体配置；
-     // 预算分层；minimal 跳过 gate 模型审 + 报告说明自动执行判据。
+    // ── M5 极短路径路由 + 三档工作流变体测试 ──────────────────────────
+    // 覆盖：route_workflow 各信号命中、默认、tier；变体配置；
+    // 预算分层；minimal 跳过 gate 模型审 + 报告说明自动执行判据。
 
-     /// 路由：默认（无任何信号）→ Standard。
-     #[test]
-     fn m5_route_default_is_standard() {
-         let tier = route_workflow("修复登录模块的报错");
-         assert_eq!(tier, WorkflowTier::Standard, "无信号应默认 standard");
-     }
+    /// 路由：默认（无任何信号）→ Standard。
+    #[test]
+    fn m5_route_default_is_standard() {
+        let tier = route_workflow("修复登录模块的报错");
+        assert_eq!(tier, WorkflowTier::Standard, "无信号应默认 standard");
+    }
 
-     /// 路由：显式「根因明确」→ Minimal。
-     #[test]
-     fn m5_route_root_cause_clear_is_minimal() {
-         let tier = route_workflow("已定位问题：根因明确，修复空指针引用");
-         assert_eq!(tier, WorkflowTier::Minimal);
-     }
+    /// 路由：显式「根因明确」→ Minimal。
+    #[test]
+    fn m5_route_root_cause_clear_is_minimal() {
+        let tier = route_workflow("已定位问题：根因明确，修复空指针引用");
+        assert_eq!(tier, WorkflowTier::Minimal);
+    }
 
-     /// 路由：高风险/不可逆 → Full（安全优先，优先于 minimal）。
-     #[test]
-     fn m5_route_high_risk_is_full() {
-         let tier = route_workflow("核心模块的不可逆变更，涉及生产事故修复");
-         assert_eq!(tier, WorkflowTier::Full);
-     }
+    /// 路由：高风险/不可逆 → Full（安全优先，优先于 minimal）。
+    #[test]
+    fn m5_route_high_risk_is_full() {
+        let tier = route_workflow("核心模块的不可逆变更，涉及生产事故修复");
+        assert_eq!(tier, WorkflowTier::Full);
+    }
 
-     /// 路由：高风险 + 根因明确 → Full（安全优先于最短路径）。
-     #[test]
-     fn m5_route_high_risk_overrides_minimal() {
-         let tier = route_workflow("根因明确，但这是核心链路的高风险变更");
-         assert_eq!(tier, WorkflowTier::Full, "高风险应优先于 minimal");
-     }
+    /// 路由：高风险 + 根因明确 → Full（安全优先于最短路径）。
+    #[test]
+    fn m5_route_high_risk_overrides_minimal() {
+        let tier = route_workflow("根因明确，但这是核心链路的高风险变更");
+        assert_eq!(tier, WorkflowTier::Full, "高风险应优先于 minimal");
+    }
 
-     /// 路由：trivial 信号单独存在不降级到 minimal（需 root_cause_clear 配合）。
-     #[test]
-     fn m5_route_trivial_alone_is_standard() {
-         let tier = route_workflow("这只是一个简单的小改，加个注释");
-         assert_eq!(
-             tier, WorkflowTier::Standard,
-             "trivial 信号单独存在不应降级到 minimal（§2.1.1 不臆造边界）"
-         );
-     }
+    /// 路由：trivial 信号单独存在不降级到 minimal（需 root_cause_clear 配合）。
+    #[test]
+    fn m5_route_trivial_alone_is_standard() {
+        let tier = route_workflow("这只是一个简单的小改，加个注释");
+        assert_eq!(
+            tier,
+            WorkflowTier::Standard,
+            "trivial 信号单独存在不应降级到 minimal（§2.1.1 不臆造边界）"
+        );
+    }
 
-     /// 路由：英文信号同样生效。
-     #[test]
-     fn m5_route_english_signals() {
-         assert_eq!(route_workflow("root cause clear, fix it"), WorkflowTier::Minimal);
-         assert_eq!(
-             route_workflow("critical production incident"),
-             WorkflowTier::Full
-         );
-         assert_eq!(route_workflow("just a trivial small change"), WorkflowTier::Standard);
-     }
+    /// 路由：英文信号同样生效。
+    #[test]
+    fn m5_route_english_signals() {
+        assert_eq!(
+            route_workflow("root cause clear, fix it"),
+            WorkflowTier::Minimal
+        );
+        assert_eq!(
+            route_workflow("critical production incident"),
+            WorkflowTier::Full
+        );
+        assert_eq!(
+            route_workflow("just a trivial small change"),
+            WorkflowTier::Standard
+        );
+    }
 
-     /// 路由：大小写不敏感。
-     #[test]
-     fn m5_route_case_insensitive() {
-         assert_eq!(route_workflow("ROOT CAUSE CLEAR"), WorkflowTier::Minimal);
-         assert_eq!(route_workflow("CRITICAL production change"), WorkflowTier::Full);
-     }
+    /// 路由：大小写不敏感。
+    #[test]
+    fn m5_route_case_insensitive() {
+        assert_eq!(route_workflow("ROOT CAUSE CLEAR"), WorkflowTier::Minimal);
+        assert_eq!(
+            route_workflow("CRITICAL production change"),
+            WorkflowTier::Full
+        );
+    }
 
-     /// 档位名。
-     #[test]
-     fn m5_tier_as_str() {
-         assert_eq!(WorkflowTier::Minimal.as_str(), "minimal");
-         assert_eq!(WorkflowTier::Standard.as_str(), "standard");
-         assert_eq!(WorkflowTier::Full.as_str(), "full");
-     }
+    /// 档位名。
+    #[test]
+    fn m5_tier_as_str() {
+        assert_eq!(WorkflowTier::Minimal.as_str(), "minimal");
+        assert_eq!(WorkflowTier::Standard.as_str(), "standard");
+        assert_eq!(WorkflowTier::Full.as_str(), "full");
+    }
 
-     /// minimal 跳过 gate 模型审方向（保留确定性内核结构校验）。
-     #[test]
-     fn m5_minimal_skips_gate_model_review() {
-         assert!(WorkflowTier::Minimal.skip_gate_model_review());
-         assert!(!WorkflowTier::Standard.skip_gate_model_review());
-         assert!(!WorkflowTier::Full.skip_gate_model_review());
-     }
+    /// minimal 跳过 gate 模型审方向（保留确定性内核结构校验）。
+    #[test]
+    fn m5_minimal_skips_gate_model_review() {
+        assert!(WorkflowTier::Minimal.skip_gate_model_review());
+        assert!(!WorkflowTier::Standard.skip_gate_model_review());
+        assert!(!WorkflowTier::Full.skip_gate_model_review());
+    }
 
-     /// minimal 跳过 scout，standard/full 启用 scout。
-     #[test]
-     fn m5_tier_scout_enablement() {
-         assert!(!WorkflowTier::Minimal.enable_scout());
-         assert!(WorkflowTier::Standard.enable_scout());
-         assert!(WorkflowTier::Full.enable_scout());
-     }
+    /// minimal 跳过 scout，standard/full 启用 scout。
+    #[test]
+    fn m5_tier_scout_enablement() {
+        assert!(!WorkflowTier::Minimal.enable_scout());
+        assert!(WorkflowTier::Standard.enable_scout());
+        assert!(WorkflowTier::Full.enable_scout());
+    }
 
-     /// full 启用 auditor，minimal/standard 不启用。
-     #[test]
-     fn m5_tier_auditor_enablement() {
-         assert!(!WorkflowTier::Minimal.enable_auditor());
-         assert!(!WorkflowTier::Standard.enable_auditor());
-         assert!(WorkflowTier::Full.enable_auditor());
-     }
+    /// full 启用 auditor，minimal/standard 不启用。
+    #[test]
+    fn m5_tier_auditor_enablement() {
+        assert!(!WorkflowTier::Minimal.enable_auditor());
+        assert!(!WorkflowTier::Standard.enable_auditor());
+        assert!(WorkflowTier::Full.enable_auditor());
+    }
 
-     /// 预算分层：minimal < standard < full（§5.1.1 按任务选预算）。
-     #[test]
-     fn m5_tier_budget_is_layered() {
-         let min = WorkflowTier::Minimal.budget();
-         let std_budget = WorkflowTier::Standard.budget();
-         let full = WorkflowTier::Full.budget();
-         assert!(
-             min.max_total_tokens < std_budget.max_total_tokens,
-             "minimal 预算应低于 standard"
-         );
-         assert!(
-             std_budget.max_total_tokens < full.max_total_tokens,
-             "standard 预算应低于 full"
-         );
-         assert!(min.max_total_turns < std_budget.max_total_turns);
-         assert!(std_budget.max_total_turns < full.max_total_turns);
-     }
+    /// 预算分层：minimal < standard < full（§5.1.1 按任务选预算）。
+    #[test]
+    fn m5_tier_budget_is_layered() {
+        let min = WorkflowTier::Minimal.budget();
+        let std_budget = WorkflowTier::Standard.budget();
+        let full = WorkflowTier::Full.budget();
+        assert!(
+            min.max_total_tokens < std_budget.max_total_tokens,
+            "minimal 预算应低于 standard"
+        );
+        assert!(
+            std_budget.max_total_tokens < full.max_total_tokens,
+            "standard 预算应低于 full"
+        );
+        assert!(min.max_total_turns < std_budget.max_total_turns);
+        assert!(std_budget.max_total_turns < full.max_total_turns);
+    }
 
-     /// 变异验证：路由函数若去掉「根因明确」信号，minimal 测试会红——
-     /// 即测试确实在守路由逻辑，而非假绿。
-     #[test]
-     fn m5_route_is_deterministic() {
-         // 同一输入两次调用结果一致（确定性，不依赖模型）
-         let req = "已定位问题，根因明确";
-         assert_eq!(route_workflow(req), route_workflow(req));
-     }
+    /// 变异验证：路由函数若去掉「根因明确」信号，minimal 测试会红——
+    /// 即测试确实在守路由逻辑，而非假绿。
+    #[test]
+    fn m5_route_is_deterministic() {
+        // 同一输入两次调用结果一致（确定性，不依赖模型）
+        let req = "已定位问题，根因明确";
+        assert_eq!(route_workflow(req), route_workflow(req));
+    }
 
-     /// minimal 档端到端：跳过 scout + gate 模型审，仅确定性内核，仍能完成。
-     ///
-     /// 验证 minimal 不绕长链：不调 scout（省一次模型调用），
-     /// 不调 gate 模型审方向（再省一次），但保留确定性内核结构校验。
-     #[tokio::test]
-     async fn m5_minimal_tier_skips_long_chain() {
-         let work_dir = temp_work_dir("minimal-tier");
-         // minimal 档预算：用 route_workflow 路由出的 budget
-         let tier = route_workflow("根因明确，修复空指针");
-         assert_eq!(tier, WorkflowTier::Minimal);
-         let tb = tier.budget();
-         let mut cfg = WorkflowConfig::from_path(&work_dir);
-         cfg.budget = BudgetLimits {
-             max_total_turns: tb.max_total_turns,
-             max_total_tokens: tb.max_total_tokens,
-             max_wall_clock_s: tb.max_wall_clock_s,
-             ..cfg.budget
-         };
-         cfg.enable_scout = tier.enable_scout(); // false for minimal
-         cfg.max_revise_rounds = 0; // minimal 跳过 gate 模型审，无 REVISE 轮
-         cfg.tier = tier; // 关键：显式设置 minimal 档，驱动 gate 跳过
-         let engine = WorkflowEngine::new(cfg);
+    /// minimal 档端到端：跳过 scout + gate 模型审，仅确定性内核，仍能完成。
+    ///
+    /// 验证 minimal 不绕长链：不调 scout（省一次模型调用），
+    /// 不调 gate 模型审方向（再省一次），但保留确定性内核结构校验。
+    #[tokio::test]
+    async fn m5_minimal_tier_skips_long_chain() {
+        let work_dir = temp_work_dir("minimal-tier");
+        // minimal 档预算：用 route_workflow 路由出的 budget
+        let tier = route_workflow("根因明确，修复空指针");
+        assert_eq!(tier, WorkflowTier::Minimal);
+        let tb = tier.budget();
+        let mut cfg = WorkflowConfig::from_path(&work_dir);
+        cfg.budget = BudgetLimits {
+            max_total_turns: tb.max_total_turns,
+            max_total_tokens: tb.max_total_tokens,
+            max_wall_clock_s: tb.max_wall_clock_s,
+            ..cfg.budget
+        };
+        cfg.enable_scout = tier.enable_scout(); // false for minimal
+        cfg.max_revise_rounds = 0; // minimal 跳过 gate 模型审，无 REVISE 轮
+        cfg.tier = tier; // 关键：显式设置 minimal 档，驱动 gate 跳过
+        let engine = WorkflowEngine::new(cfg);
 
-         let planner = mock(PLAN_MD);
-         // minimal 不需要 scout provider（不调 scout）。
-         // 用一个**会失败**的 gate provider：若 minimal 没跳过 gate 模型审，
-         // 会因为 gate 失败而 STOPPED——从而证明 gate 确实被跳过，而非靠 APPROVE 假绿。
-         let gate = mock("GATE-CALLED-SHOULD-NOT-HAPPEN");
-         let worker = mock_writing("执行完成", &[work_dir.join("t-min/src/main.rs")]);
-         let verifier = mock("验证通过");
+        let planner = mock(PLAN_MD);
+        // minimal 不需要 scout provider（不调 scout）。
+        // 用一个**会失败**的 gate provider：若 minimal 没跳过 gate 模型审，
+        // 会因为 gate 失败而 STOPPED——从而证明 gate 确实被跳过，而非靠 APPROVE 假绿。
+        let gate = mock("GATE-CALLED-SHOULD-NOT-HAPPEN");
+        let worker = mock_writing("执行完成", &[work_dir.join("t-min/src/main.rs")]);
+        let verifier = mock("验证通过");
 
-         let providers = RoleProviders {
-             scout: None, // minimal 不调 scout，传 None
-             planner,
-             gate,
-             worker,
-             verifier,
-         };
+        let providers = RoleProviders {
+            scout: None, // minimal 不调 scout，传 None
+            planner,
+            gate,
+            worker,
+            verifier,
+        };
 
-         let result = engine
-             .run_pipeline_with_provider("t-min", "根因明确，修复空指针", providers, ToolRegistry::new())
-             .await;
+        let result = engine
+            .run_pipeline_with_provider(
+                "t-min",
+                "根因明确，修复空指针",
+                providers,
+                ToolRegistry::new(),
+            )
+            .await;
 
-         // minimal 应完成（确定性内核通过 + worker + verifier 正常）。
-         // 关键：若 gate 模型审未被跳过（接线缺失），gate 调用返回"GATE-CALLED..."
-         // 经 parse_gate_verdict 判定为 REVISE，max_revise_rounds=0 → Stopped。
-         // 此处 assert is_completed 直接验证 gate 被跳过。
-         assert!(result.is_completed(), "minimal 应完成（gate 应被跳过）: {:?}", result);
+        // minimal 应完成（确定性内核通过 + worker + verifier 正常）。
+        // 关键：若 gate 模型审未被跳过（接线缺失），gate 调用返回"GATE-CALLED..."
+        // 经 parse_gate_verdict 判定为 REVISE，max_revise_rounds=0 → Stopped。
+        // 此处 assert is_completed 直接验证 gate 被跳过。
+        assert!(
+            result.is_completed(),
+            "minimal 应完成（gate 应被跳过）: {:?}",
+            result
+        );
 
-         // minimal 跳过 scout：不应有 facts.md（除非 enable_scout 误开）
-         assert!(
-             !work_dir.join("t-min/facts.md").exists(),
-             "minimal 应跳过 scout，不产出 facts.md"
-         );
+        // minimal 跳过 scout：不应有 facts.md（除非 enable_scout 误开）
+        assert!(
+            !work_dir.join("t-min/facts.md").exists(),
+            "minimal 应跳过 scout，不产出 facts.md"
+        );
 
-         // 报告应说明自动执行判据（用户决策 A2：根因明确 + 判定准确即自动执行，无需人工确认）
-         let report = std::fs::read_to_string(work_dir.join("t-min/report.md")).unwrap();
-         assert!(
-             report.contains("无需人工确认"),
-             "minimal 档报告应说明无需人工确认的自动执行判据: {report}"
-         );
-         assert!(
-             report.contains("跳过 gate 模型审"),
-             "报告应说明 gate 模型审被跳过: {report}"
-         );
-         let _ = fs::remove_dir_all(work_dir);
-     }
+        // 报告应说明自动执行判据（用户决策 A2：根因明确 + 判定准确即自动执行，无需人工确认）
+        let report = std::fs::read_to_string(work_dir.join("t-min/report.md")).unwrap();
+        assert!(
+            report.contains("无需人工确认"),
+            "minimal 档报告应说明无需人工确认的自动执行判据: {report}"
+        );
+        assert!(
+            report.contains("跳过 gate 模型审"),
+            "报告应说明 gate 模型审被跳过: {report}"
+        );
+        let _ = fs::remove_dir_all(work_dir);
+    }
 
-     /// standard 档端到端：启用 scout，产出 facts.md。
-     #[tokio::test]
-     async fn m5_standard_tier_enables_scout() {
-         let work_dir = temp_work_dir("standard-tier");
-         let tier = route_workflow("修复登录模块的报错");
-         assert_eq!(tier, WorkflowTier::Standard);
-         assert!(tier.enable_scout());
+    /// standard 档端到端：启用 scout，产出 facts.md。
+    #[tokio::test]
+    async fn m5_standard_tier_enables_scout() {
+        let work_dir = temp_work_dir("standard-tier");
+        let tier = route_workflow("修复登录模块的报错");
+        assert_eq!(tier, WorkflowTier::Standard);
+        assert!(tier.enable_scout());
 
-         let mut cfg = WorkflowConfig::from_path(&work_dir);
-         cfg.budget.parallel_threshold = 3;
-         let engine = WorkflowEngine::new(cfg);
+        let mut cfg = WorkflowConfig::from_path(&work_dir);
+        cfg.budget.parallel_threshold = 3;
+        let engine = WorkflowEngine::new(cfg);
 
-         let providers = RoleProviders {
-             scout: Some(mock("# 调研事实\n- 需求已确认")),
-             planner: mock(PLAN_MD),
-             gate: mock("APPROVE"),
-             worker: mock_writing("执行完成", &[work_dir.join("t-std/src/main.rs")]),
-             verifier: mock("验证通过"),
-         };
+        let providers = RoleProviders {
+            scout: Some(mock("# 调研事实\n- 需求已确认")),
+            planner: mock(PLAN_MD),
+            gate: mock("APPROVE"),
+            worker: mock_writing("执行完成", &[work_dir.join("t-std/src/main.rs")]),
+            verifier: mock("验证通过"),
+        };
 
-         let result = engine
-             .run_pipeline_with_provider("t-std", "修复登录模块的报错", providers, ToolRegistry::new())
-             .await;
-         assert!(result.is_completed(), "standard 应完成: {:?}", result);
-         assert!(work_dir.join("t-std/facts.md").exists(), "standard 应产出 facts.md");
-         let _ = fs::remove_dir_all(work_dir);
-     }
- 
-     // ── M6 多 agent 操作隔离强化测试 ──────────────────────────────────
-     // 覆盖：check_write_isolation 纯函数各分支（交集/无交集/空组/单元素）、
-     // run_workers 端到端（并行组越界写入冲突被检出并停机，不误伤正常并行）。
-     // 停止条件 §M6：操作隔离单测 + 接口边界单测 + 全工作区 0 失败。
- 
-     /// 构造一个单元（指定 id、写入文件、并行组）。
-     fn m6_unit(id: &str, writes: &[&str], group: &str) -> ChangeUnit {
-         let mut u = ChangeUnit::new(id);
-         u.files_writes = writes.iter().map(|s| s.to_string()).collect();
-         u.evidence = "已确认".into();
-         u.rollback = "git checkout x.rs".into();
-         u.parallel_group = Some(group.to_string());
-         u
-     }
- 
-     /// 纯函数：两单元写入文件无交集 → 安全（None）。
-     #[test]
-     fn m6_isolation_no_overlap_safe() {
-         let u1 = m6_unit("u1", &["a.rs"], "g1");
-         let u2 = m6_unit("u2", &["b.rs"], "g1");
-         let refs: Vec<&ChangeUnit> = vec![&u1, &u2];
-         assert!(WorkflowEngine::check_write_isolation(&refs).is_none(), "无交集应安全");
-     }
- 
-     /// 纯函数：两单元写入文件有交集 → 检出冲突（Some）。
-     #[test]
-     fn m6_isolation_overlap_detected() {
-         let u1 = m6_unit("u1", &["a.rs", "shared.rs"], "g1");
-         let u2 = m6_unit("u2", &["b.rs", "shared.rs"], "g1");
-         let refs: Vec<&ChangeUnit> = vec![&u1, &u2];
-         let conflict = WorkflowEngine::check_write_isolation(&refs);
-         let conflict = conflict.expect("有交集应检出冲突");
-         assert!(conflict.contains("操作隔离冲突"), "应报操作隔离冲突: {conflict}");
-         assert!(conflict.contains("u1") && conflict.contains("u2"), "应指明冲突单元: {conflict}");
-         assert!(conflict.contains("shared.rs"), "应指明冲突文件: {conflict}");
-     }
- 
-     /// 纯函数：三个单元，其中一对有交集 → 检出（遍历所有对）。
-     #[test]
-     fn m6_isolation_multi_unit_detects_any_pair() {
-         let u1 = m6_unit("u1", &["a.rs"], "g1");
-         let u2 = m6_unit("u2", &["b.rs"], "g1");
-         let u3 = m6_unit("u3", &["a.rs"], "g1"); // 与 u1 交集
-         let refs: Vec<&ChangeUnit> = vec![&u1, &u2, &u3];
-         let conflict = WorkflowEngine::check_write_isolation(&refs);
-         let conflict = conflict.expect("u1 与 u3 交集应检出");
-         assert!(conflict.contains("u1") && conflict.contains("u3"), "应指明 u1 与 u3: {conflict}");
-     }
- 
-     /// 纯函数：空组 → 安全。
-     #[test]
-     fn m6_isolation_empty_group_safe() {
-         let refs: Vec<&ChangeUnit> = vec![];
-         assert!(WorkflowEngine::check_write_isolation(&refs).is_none());
-     }
- 
-     /// 纯函数：单元素组 → 安全（无对可比）。
-     #[test]
-     fn m6_isolation_single_unit_safe() {
-         let u1 = m6_unit("u1", &["a.rs"], "g1");
-         let refs: Vec<&ChangeUnit> = vec![&u1];
-         assert!(WorkflowEngine::check_write_isolation(&refs).is_none());
-     }
- 
-     /// 纯函数：两单元都写多个文件，其中一对交集 → 检出并列出该文件。
-     #[test]
-     fn m6_isolation_multiple_overlapping_files() {
-         let u1 = m6_unit("u1", &["x.rs", "y.rs"], "g1");
-         let u2 = m6_unit("u2", &["y.rs", "z.rs"], "g1");
-         let refs: Vec<&ChangeUnit> = vec![&u1, &u2];
-         let conflict = WorkflowEngine::check_write_isolation(&refs).expect("y.rs 交集应检出");
-         assert!(conflict.contains("y.rs"), "应指明 y.rs: {conflict}");
-     }
- 
-     /// 端到端：并行组两单元写入同一文件 → run_workers 停机并报操作隔离冲突。
-     ///
-     /// 这是 M6 的核心验收：并行时越界改动被检出（§5.2.4 越界即停）。
-     /// 在 spawn 前校验，不会实际启动 worker。
-     #[tokio::test]
-     async fn m6_parallel_group_write_conflict_stops_run() {
-         let work_dir = temp_work_dir("m6-conflict");
-         let task_dir = work_dir.join("t-conflict");
-         fs::create_dir_all(&task_dir).unwrap();
-         let engine = WorkflowEngine::new(WorkflowConfig::from_path(&work_dir));
- 
-         // u1 与 u2 同并行组，均声明写 shared.rs → 越界冲突
-         let mut plan = Plan::new();
-         plan.info = vec!["需求：M6 操作隔离校验".into()];
-         plan.units.push(m6_unit("u1", &["shared.rs"], "g1"));
-         plan.units.push(m6_unit("u2", &["shared.rs"], "g1"));
- 
-         let providers = RoleProviders {
-             scout: Some(mock("facts")),
-             planner: mock(PLAN_MD),
-             gate: mock("APPROVE"),
-             worker: mock_writing("执行完成", &[task_dir.join("shared.rs")]),
-             verifier: mock("ok"),
-         };
- 
-         let result = engine
-             .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None)
-             .await;
-         match result {
-             Err(WorkflowResult::Stopped(msg)) => {
-                 assert!(
-                     msg.contains("操作隔离冲突"),
-                     "应报操作隔离冲突: {msg}"
-                 );
-                 assert!(msg.contains("u1") && msg.contains("u2"), "应指明冲突单元: {msg}");
-                 assert!(msg.contains("shared.rs"), "应指明冲突文件: {msg}");
-             }
-             other => panic!("应停机（操作隔离冲突），实际: {other:?}"),
-         }
-         let _ = fs::remove_dir_all(work_dir);
-     }
- 
-     /// 端到端：并行组各单元写不同文件 → 正常完成，不误伤。
-     #[tokio::test]
-     async fn m6_parallel_group_distinct_writes_completes() {
-         let work_dir = temp_work_dir("m6-ok");
-         let task_dir = work_dir.join("t-ok");
-         fs::create_dir_all(&task_dir).unwrap();
-         let engine = WorkflowEngine::new(WorkflowConfig::from_path(&work_dir));
- 
-         // u1 写 a.rs，u2 写 b.rs，无交集 → 正常完成
-         let mut plan = Plan::new();
-         plan.info = vec!["需求：M6 正常并行".into()];
-         plan.units.push(m6_unit("u1", &["a.rs"], "g1"));
-         plan.units.push(m6_unit("u2", &["b.rs"], "g1"));
- 
-         let providers = RoleProviders {
-             scout: Some(mock("facts")),
-             planner: mock(PLAN_MD),
-             gate: mock("APPROVE"),
-             worker: mock_writing(
-                 "执行完成",
-                 &[task_dir.join("a.rs"), task_dir.join("b.rs")],
-             ),
-             verifier: mock("ok"),
-         };
- 
-         let result = engine
-             .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None)
-             .await;
-         let changes = match result {
-             Ok(c) => c,
-             Err(e) => panic!("无交集应正常完成: {e:?}"),
-         };
-         assert!(changes.contains("## 单元 u1"), "应含 u1 记录: {changes}");
-         assert!(changes.contains("## 单元 u2"), "应含 u2 记录: {changes}");
-         let _ = fs::remove_dir_all(work_dir);
-     }
- 
-     /// 接口边界：下游单元只消费上游声明产物，不重猜。
-     ///
-     /// 验证 reads_satisfied 的"被依赖写出视为满足"逻辑（§5.2.2 接口明确）：
-     /// 若下游 read 的文件由其依赖单元声明写出，则前置满足，不阻断。
-     #[tokio::test]
-     async fn m6_downstream_consumes_upstream_output() {
-         let work_dir = temp_work_dir("m6-interface");
-         let task_dir = work_dir.join("t-iface");
-         fs::create_dir_all(&task_dir).unwrap();
-         let engine = WorkflowEngine::new(WorkflowConfig::from_path(&work_dir));
- 
-         // u1 写 a.rs；u2 读 a.rs（由 u1 产出），依赖 u1 → 前置满足（不阻断）
-         let mut u1 = m6_unit("u1", &["a.rs"], "g1");
-         u1.parallel_group = None; // 串行
-         let mut u2 = ChangeUnit::new("u2");
-         u2.files_reads = vec!["a.rs".into()];
-         u2.files_writes = vec!["b.rs".into()];
-         u2.evidence = "已确认".into();
-         u2.rollback = "git checkout b.rs".into();
-         u2.depends_on = vec!["u1".into()];
-         u2.parallel_group = None;
- 
-         let mut plan = Plan::new();
-         plan.info = vec!["需求：接口边界".into()];
-         plan.units.push(u1);
-         plan.units.push(u2);
- 
-         let providers = RoleProviders {
-             scout: Some(mock("facts")),
-             planner: mock(PLAN_MD),
-             gate: mock("APPROVE"),
-             worker: mock_writing(
-                 "执行完成",
-                 &[task_dir.join("a.rs"), task_dir.join("b.rs")],
-             ),
-             verifier: mock("ok"),
-         };
- 
-         // u2 读的 a.rs 由依赖 u1 写出 → 前置满足，不应因 reads 缺失而停机
-         let result = engine
-             .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None)
-             .await;
-         let changes = match result {
-             Ok(c) => c,
-             Err(e) => panic!("下游应消费上游产物，不应阻断: {e:?}"),
-         };
-         assert!(changes.contains("## 单元 u1"), "应含 u1 记录");
-         assert!(changes.contains("## 单元 u2"), "应含 u2 记录");
-         let _ = fs::remove_dir_all(work_dir);
-     }
- }
+        let result = engine
+            .run_pipeline_with_provider(
+                "t-std",
+                "修复登录模块的报错",
+                providers,
+                ToolRegistry::new(),
+            )
+            .await;
+        assert!(result.is_completed(), "standard 应完成: {:?}", result);
+        assert!(
+            work_dir.join("t-std/facts.md").exists(),
+            "standard 应产出 facts.md"
+        );
+        let _ = fs::remove_dir_all(work_dir);
+    }
+
+    // ── M6 多 agent 操作隔离强化测试 ──────────────────────────────────
+    // 覆盖：check_write_isolation 纯函数各分支（交集/无交集/空组/单元素）、
+    // run_workers 端到端（并行组越界写入冲突被检出并停机，不误伤正常并行）。
+    // 停止条件 §M6：操作隔离单测 + 接口边界单测 + 全工作区 0 失败。
+
+    /// 构造一个单元（指定 id、写入文件、并行组）。
+    fn m6_unit(id: &str, writes: &[&str], group: &str) -> ChangeUnit {
+        let mut u = ChangeUnit::new(id);
+        u.files_writes = writes.iter().map(|s| s.to_string()).collect();
+        u.evidence = "已确认".into();
+        u.rollback = "git checkout x.rs".into();
+        u.parallel_group = Some(group.to_string());
+        u
+    }
+
+    /// 纯函数：两单元写入文件无交集 → 安全（None）。
+    #[test]
+    fn m6_isolation_no_overlap_safe() {
+        let u1 = m6_unit("u1", &["a.rs"], "g1");
+        let u2 = m6_unit("u2", &["b.rs"], "g1");
+        let refs: Vec<&ChangeUnit> = vec![&u1, &u2];
+        assert!(
+            WorkflowEngine::check_write_isolation(&refs).is_none(),
+            "无交集应安全"
+        );
+    }
+
+    /// 纯函数：两单元写入文件有交集 → 检出冲突（Some）。
+    #[test]
+    fn m6_isolation_overlap_detected() {
+        let u1 = m6_unit("u1", &["a.rs", "shared.rs"], "g1");
+        let u2 = m6_unit("u2", &["b.rs", "shared.rs"], "g1");
+        let refs: Vec<&ChangeUnit> = vec![&u1, &u2];
+        let conflict = WorkflowEngine::check_write_isolation(&refs);
+        let conflict = conflict.expect("有交集应检出冲突");
+        assert!(
+            conflict.contains("操作隔离冲突"),
+            "应报操作隔离冲突: {conflict}"
+        );
+        assert!(
+            conflict.contains("u1") && conflict.contains("u2"),
+            "应指明冲突单元: {conflict}"
+        );
+        assert!(conflict.contains("shared.rs"), "应指明冲突文件: {conflict}");
+    }
+
+    /// 纯函数：三个单元，其中一对有交集 → 检出（遍历所有对）。
+    #[test]
+    fn m6_isolation_multi_unit_detects_any_pair() {
+        let u1 = m6_unit("u1", &["a.rs"], "g1");
+        let u2 = m6_unit("u2", &["b.rs"], "g1");
+        let u3 = m6_unit("u3", &["a.rs"], "g1"); // 与 u1 交集
+        let refs: Vec<&ChangeUnit> = vec![&u1, &u2, &u3];
+        let conflict = WorkflowEngine::check_write_isolation(&refs);
+        let conflict = conflict.expect("u1 与 u3 交集应检出");
+        assert!(
+            conflict.contains("u1") && conflict.contains("u3"),
+            "应指明 u1 与 u3: {conflict}"
+        );
+    }
+
+    /// 纯函数：空组 → 安全。
+    #[test]
+    fn m6_isolation_empty_group_safe() {
+        let refs: Vec<&ChangeUnit> = vec![];
+        assert!(WorkflowEngine::check_write_isolation(&refs).is_none());
+    }
+
+    /// 纯函数：单元素组 → 安全（无对可比）。
+    #[test]
+    fn m6_isolation_single_unit_safe() {
+        let u1 = m6_unit("u1", &["a.rs"], "g1");
+        let refs: Vec<&ChangeUnit> = vec![&u1];
+        assert!(WorkflowEngine::check_write_isolation(&refs).is_none());
+    }
+
+    /// 纯函数：两单元都写多个文件，其中一对交集 → 检出并列出该文件。
+    #[test]
+    fn m6_isolation_multiple_overlapping_files() {
+        let u1 = m6_unit("u1", &["x.rs", "y.rs"], "g1");
+        let u2 = m6_unit("u2", &["y.rs", "z.rs"], "g1");
+        let refs: Vec<&ChangeUnit> = vec![&u1, &u2];
+        let conflict = WorkflowEngine::check_write_isolation(&refs).expect("y.rs 交集应检出");
+        assert!(conflict.contains("y.rs"), "应指明 y.rs: {conflict}");
+    }
+
+    /// 端到端：并行组两单元写入同一文件 → run_workers 停机并报操作隔离冲突。
+    ///
+    /// 这是 M6 的核心验收：并行时越界改动被检出（§5.2.4 越界即停）。
+    /// 在 spawn 前校验，不会实际启动 worker。
+    #[tokio::test]
+    async fn m6_parallel_group_write_conflict_stops_run() {
+        let work_dir = temp_work_dir("m6-conflict");
+        let task_dir = work_dir.join("t-conflict");
+        fs::create_dir_all(&task_dir).unwrap();
+        let engine = WorkflowEngine::new(WorkflowConfig::from_path(&work_dir));
+
+        // u1 与 u2 同并行组，均声明写 shared.rs → 越界冲突
+        let mut plan = Plan::new();
+        plan.info = vec!["需求：M6 操作隔离校验".into()];
+        plan.units.push(m6_unit("u1", &["shared.rs"], "g1"));
+        plan.units.push(m6_unit("u2", &["shared.rs"], "g1"));
+
+        let providers = RoleProviders {
+            scout: Some(mock("facts")),
+            planner: mock(PLAN_MD),
+            gate: mock("APPROVE"),
+            worker: mock_writing("执行完成", &[task_dir.join("shared.rs")]),
+            verifier: mock("ok"),
+        };
+
+        let result = engine
+            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None)
+            .await;
+        match result {
+            Err(WorkflowResult::Stopped(msg)) => {
+                assert!(msg.contains("操作隔离冲突"), "应报操作隔离冲突: {msg}");
+                assert!(
+                    msg.contains("u1") && msg.contains("u2"),
+                    "应指明冲突单元: {msg}"
+                );
+                assert!(msg.contains("shared.rs"), "应指明冲突文件: {msg}");
+            }
+            other => panic!("应停机（操作隔离冲突），实际: {other:?}"),
+        }
+        let _ = fs::remove_dir_all(work_dir);
+    }
+
+    /// 端到端：并行组各单元写不同文件 → 正常完成，不误伤。
+    #[tokio::test]
+    async fn m6_parallel_group_distinct_writes_completes() {
+        let work_dir = temp_work_dir("m6-ok");
+        let task_dir = work_dir.join("t-ok");
+        fs::create_dir_all(&task_dir).unwrap();
+        let engine = WorkflowEngine::new(WorkflowConfig::from_path(&work_dir));
+
+        // u1 写 a.rs，u2 写 b.rs，无交集 → 正常完成
+        let mut plan = Plan::new();
+        plan.info = vec!["需求：M6 正常并行".into()];
+        plan.units.push(m6_unit("u1", &["a.rs"], "g1"));
+        plan.units.push(m6_unit("u2", &["b.rs"], "g1"));
+
+        let providers = RoleProviders {
+            scout: Some(mock("facts")),
+            planner: mock(PLAN_MD),
+            gate: mock("APPROVE"),
+            worker: mock_writing("执行完成", &[task_dir.join("a.rs"), task_dir.join("b.rs")]),
+            verifier: mock("ok"),
+        };
+
+        let result = engine
+            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None)
+            .await;
+        let changes = match result {
+            Ok(c) => c,
+            Err(e) => panic!("无交集应正常完成: {e:?}"),
+        };
+        assert!(changes.contains("## 单元 u1"), "应含 u1 记录: {changes}");
+        assert!(changes.contains("## 单元 u2"), "应含 u2 记录: {changes}");
+        let _ = fs::remove_dir_all(work_dir);
+    }
+
+    /// 接口边界：下游单元只消费上游声明产物，不重猜。
+    ///
+    /// 验证 reads_satisfied 的"被依赖写出视为满足"逻辑（§5.2.2 接口明确）：
+    /// 若下游 read 的文件由其依赖单元声明写出，则前置满足，不阻断。
+    #[tokio::test]
+    async fn m6_downstream_consumes_upstream_output() {
+        let work_dir = temp_work_dir("m6-interface");
+        let task_dir = work_dir.join("t-iface");
+        fs::create_dir_all(&task_dir).unwrap();
+        let engine = WorkflowEngine::new(WorkflowConfig::from_path(&work_dir));
+
+        // u1 写 a.rs；u2 读 a.rs（由 u1 产出），依赖 u1 → 前置满足（不阻断）
+        let mut u1 = m6_unit("u1", &["a.rs"], "g1");
+        u1.parallel_group = None; // 串行
+        let mut u2 = ChangeUnit::new("u2");
+        u2.files_reads = vec!["a.rs".into()];
+        u2.files_writes = vec!["b.rs".into()];
+        u2.evidence = "已确认".into();
+        u2.rollback = "git checkout b.rs".into();
+        u2.depends_on = vec!["u1".into()];
+        u2.parallel_group = None;
+
+        let mut plan = Plan::new();
+        plan.info = vec!["需求：接口边界".into()];
+        plan.units.push(u1);
+        plan.units.push(u2);
+
+        let providers = RoleProviders {
+            scout: Some(mock("facts")),
+            planner: mock(PLAN_MD),
+            gate: mock("APPROVE"),
+            worker: mock_writing("执行完成", &[task_dir.join("a.rs"), task_dir.join("b.rs")]),
+            verifier: mock("ok"),
+        };
+
+        // u2 读的 a.rs 由依赖 u1 写出 → 前置满足，不应因 reads 缺失而停机
+        let result = engine
+            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None)
+            .await;
+        let changes = match result {
+            Ok(c) => c,
+            Err(e) => panic!("下游应消费上游产物，不应阻断: {e:?}"),
+        };
+        assert!(changes.contains("## 单元 u1"), "应含 u1 记录");
+        assert!(changes.contains("## 单元 u2"), "应含 u2 记录");
+        let _ = fs::remove_dir_all(work_dir);
+    }
+}

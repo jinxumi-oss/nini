@@ -21,8 +21,8 @@ use tokio::sync::Notify;
 pub mod types;
 
 pub use types::{
-    AgentEvent, AgentError, AbortHandle, CompactionHook, CompactionResult,
-    RunConfig, RetrySettings, AgentPhase,
+    AbortHandle, AgentError, AgentEvent, AgentPhase, CompactionHook, CompactionResult,
+    RetrySettings, RunConfig,
 };
 // v0.10 fix: pub(crate) constant backing the tool-repeat window.
 pub(crate) const MAX_TRACKED_CALLS: usize = 200;
@@ -5733,7 +5733,9 @@ mod build_request_behavior_parity_tests {
         };
         assert_eq!(
             agent.messages()[2].content,
-            vec![ContentBlock::Text { text: "tail estimate".into() }],
+            vec![ContentBlock::Text {
+                text: "tail estimate".into()
+            }],
             "messages_after_last_usage must be an independent copy"
         );
     }

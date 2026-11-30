@@ -257,8 +257,7 @@ impl BashRunner {
         // blocking closure.
         tokio::task::spawn_blocking(move || {
             let mut runner = crate::bash_runner::BashRunner::new();
-            runner
-                .run_blocking_with_timeout(&cmd, &cwd, timeout_ms)
+            runner.run_blocking_with_timeout(&cmd, &cwd, timeout_ms)
         })
         .await
         .expect("run_blocking_with_timeout must not block the executor")

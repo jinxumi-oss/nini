@@ -901,7 +901,11 @@ mod tests {
     #[test]
     fn dual_track_contract_passes_for_good_plan() {
         let violations = validate_dual_track(&good_plan(), &BudgetLimits::default());
-        assert!(violations.is_empty(), "好计划应通过双轨共享确定性契约: {:?}", violations);
+        assert!(
+            violations.is_empty(),
+            "好计划应通过双轨共享确定性契约: {:?}",
+            violations
+        );
     }
 
     #[test]

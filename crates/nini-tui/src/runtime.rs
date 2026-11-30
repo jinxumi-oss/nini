@@ -1141,41 +1141,41 @@ async fn run_loop(
             last_draw_ms = now_ms();
             terminal.draw(|f| {
                 render_frame_with_theme(f, &snapshot, &theme);
-            // Overlay the selector panel if active. Crucially, the
-            // selector only covers the *transcript* area — never the
-            // input bar or footer. v0.5 used `height = area.height - 4`
-            // which left the selector's bottom edge overlapping the
-            // input row, producing the `i│put` / transcript-bleed
-            // glitch reported in the v0.6 UX survey.
-            if let Some(title) = selector_title.clone() {
-                let area = f.area();
-                // Same vertical layout as render_frame_with_theme:
-                //   [status 1] [transcript N] [prompt 3] [footer 1]
-                // Selector fills the transcript area only.
-                let selector_area = if area.height >= 5 {
-                    ratatui::layout::Rect {
-                        x: area.x + 2,
-                        y: area.y + 1,
-                        width: area.width.saturating_sub(4),
-                        // Subtract status(1) + prompt(3) + footer(1) +
-                        // 1 row padding so the selector doesn't bleed.
-                        height: area.height.saturating_sub(6),
-                    }
-                } else {
-                    area
-                };
-                crate::render::render_selector_panel_with_empty(
-                    f,
-                    &title,
-                    &selector_input,
-                    &selector_items,
-                    &selector_visible,
-                    selector_selected,
-                    &theme,
-                    selector_area,
-                    selector_empty_message.clone(),
-                );
-            }
+                // Overlay the selector panel if active. Crucially, the
+                // selector only covers the *transcript* area — never the
+                // input bar or footer. v0.5 used `height = area.height - 4`
+                // which left the selector's bottom edge overlapping the
+                // input row, producing the `i│put` / transcript-bleed
+                // glitch reported in the v0.6 UX survey.
+                if let Some(title) = selector_title.clone() {
+                    let area = f.area();
+                    // Same vertical layout as render_frame_with_theme:
+                    //   [status 1] [transcript N] [prompt 3] [footer 1]
+                    // Selector fills the transcript area only.
+                    let selector_area = if area.height >= 5 {
+                        ratatui::layout::Rect {
+                            x: area.x + 2,
+                            y: area.y + 1,
+                            width: area.width.saturating_sub(4),
+                            // Subtract status(1) + prompt(3) + footer(1) +
+                            // 1 row padding so the selector doesn't bleed.
+                            height: area.height.saturating_sub(6),
+                        }
+                    } else {
+                        area
+                    };
+                    crate::render::render_selector_panel_with_empty(
+                        f,
+                        &title,
+                        &selector_input,
+                        &selector_items,
+                        &selector_visible,
+                        selector_selected,
+                        &theme,
+                        selector_area,
+                        selector_empty_message.clone(),
+                    );
+                }
             })?;
         }
 
