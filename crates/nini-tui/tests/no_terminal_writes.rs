@@ -174,6 +174,16 @@ const STDERR_WHITELIST: &[(&str, usize, &str)] = &[
          eprintln! so the count stays small enough to be read",
     ),
     (
+        "crates/nini-cli/src/acp.rs",
+        6,
+        "the ACP protocol layer's frame-level diagnostics: serialization, \
+         write, parse, session-start and agent-error paths of the stdio \
+         JSON-RPC server. ACP mode runs outside the TUI (nini is spawned as \
+         an ACP agent by a host process, no alternate screen is painted), \
+         and the TUI runtime never enters this module — stderr is the only \
+         channel this protocol layer has for its error reporting",
+    ),
+    (
         "crates/nini-tools/src/operations.rs",
         1,
         "the default bash backend's `kill_pg` is a documented no-op that \

@@ -8,12 +8,14 @@
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use nini_core::settings::load_settings;
 
 pub mod startup_ui;
 
 // v0.8.2: split from main.rs into focused submodules. The order of
 // `mod` declarations matters because some types cross-reference
 // (`provider_factory` uses `tool_registry`, `app` uses everything).
+pub(crate) mod acp;
 pub(crate) mod app;
 pub(crate) mod demo;
 pub(crate) mod info;
@@ -286,6 +288,8 @@ enum Cmd {
     Demo { task: Option<String> },
     /// Show loaded skills and settings.
     Info,
+    /// Serve the Agent Client Protocol on stdio (Orca's chat surface).
+    Acp,
 }
 
 /// Built-in model catalog for `nini --list-models` (fallback when
@@ -369,6 +373,63 @@ fn validate_tool_execution(raw: &str) -> Result<String, String> {
                 .join(", ")
         ))
     }
+}
+
+/// The provider and the model the ACP surface talks to.
+///
+/// The CLI's defaults are placeholders: `--provider` defaults to
+/// `fixture` (a scripted echo) and `--model` to `MiniMax-M2.7-highspeed`
+/// (a model only the operator's gateway serves). An ACP session has to do
+/// real work, so a placeholder is treated as "the user did not choose" and
+/// the settings file decides.
+///
+/// The settings file's `default_model` is `provider/model` (that is how
+/// nini's own `/model` writes it), and the provider is the half before the
+/// slash. The model's own half is what goes on the wire: nini sends the
+/// model id to the provider as it is, and a provider that serves one model
+/// rejects the qualified form.
+///
+/// An explicit `--provider` / `--model` (or `NINI_PROVIDER` / `NINI_MODEL`,
+/// which clap folds into the same fields) always wins.
+fn acp_backend(cli_provider: &str, cli_model: &str) -> (String, String) {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let settings = load_settings(&cwd);
+
+    let chosen = settings
+        .default_model
+        .as_deref()
+        .or(settings.model.as_deref())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+
+    let (settings_provider, settings_model) = match chosen.as_deref() {
+        Some(qualified) => match qualified.split_once('/') {
+            Some((provider, model)) => (provider.to_string(), model.to_string()),
+            None => (String::new(), qualified.to_string()),
+        },
+        None => (String::new(), String::new()),
+    };
+
+    let provider = if cli_provider != "fixture" {
+        cli_provider.to_string()
+    } else if !settings_provider.is_empty() {
+        settings_provider
+    } else if let Some(provider) = settings.provider.as_deref().filter(|p| !p.is_empty()) {
+        provider.to_string()
+    } else {
+        cli_provider.to_string()
+    };
+
+    let model = if cli_model != DEFAULT_MODEL {
+        cli_model.to_string()
+    } else if !settings_model.is_empty() {
+        settings_model
+    } else {
+        cli_model.to_string()
+    };
+
+    (provider, model)
 }
 
 /// One function means one place where the flags become the config the run
@@ -640,6 +701,14 @@ async fn main() -> Result<()> {
             .await
         }
         Some(Cmd::Info) => info::run_info().await,
+        Some(Cmd::Acp) => {
+            // The ACP surface talks to a real model, so the provider and the
+            // model are resolved the way the TUI resolves them: the command
+            // line first, then the settings file, and only then the
+            // placeholder defaults (`fixture` cannot do real work).
+            let (acp_provider, acp_model) = acp_backend(&provider, &model);
+            acp::run_acp(&acp_provider, &acp_model, cli_cfg).await
+        }
         _ if list_models.is_some() => {
             // Build runtime from models.json or fall back to defaults.
             let cwd = std::env::current_dir().unwrap_or_default();
