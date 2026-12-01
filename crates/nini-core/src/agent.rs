@@ -7,16 +7,12 @@
 //! - Event emission: `AgentEvent` stream for UI consumers
 
 use crate::provider::{Message, Provider, ProviderError, Request, StreamEvent, ToolSpec, Usage};
-use crate::tool::{ToolContext, ToolError, ToolOutput, ToolRegistry};
+use crate::tool::{ToolOutput, ToolRegistry};
 use crate::{AgentMessage, ContentBlock, Role};
 use async_stream::try_stream;
 use futures_core::Stream;
-use serde::{Deserialize, Serialize};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use thiserror::Error;
-use tokio::sync::Notify;
 
 pub mod types;
 
@@ -4525,7 +4521,9 @@ mod steering_followup_hook_tests {
 mod tool_lifecycle_hook_tests {
     use super::*;
     use crate::provider::Capabilities;
-    use crate::tool::{AfterExecute, BeforeExecute, Tool, ToolSpec};
+    use crate::tool::{
+        AfterExecute, BeforeExecute, Tool, ToolContext, ToolError, ToolOutput, ToolSpec,
+    };
     use async_trait::async_trait;
     use serde_json::Value;
     use std::sync::atomic::{AtomicUsize, Ordering};
