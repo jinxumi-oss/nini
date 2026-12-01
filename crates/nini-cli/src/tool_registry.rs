@@ -1,7 +1,7 @@
 //! v0.8.2: Tool registry factory + CLI filtering.
 //!
 //! Two functions:
-//!   * `build_tools()` — registers all 7 built-in tools
+//!   * `build_tools()` — registers all built-in tools
 //!   * `filter_tools()` — applies `--tools` / `--exclude-tools` /
 //!     `--no-tools` / `--no-builtin-tools` CLI flags to a registry
 //!
@@ -10,12 +10,14 @@
 use std::sync::Arc;
 
 use nini_core::tool::{Tool, ToolRegistry};
-use nini_tools::{BashTool, EditTool, FindTool, GrepTool, LsTool, ReadTool, WriteTool};
+use nini_tools::{
+    BashTool, EditTool, FindTool, GrepTool, LsTool, MoliFetchTool, ReadTool, WriteTool,
+};
 
-/// Register all 7 built-in tools in their canonical order.
+/// Register all built-in tools in their canonical order.
 ///
-/// v0.10.8 (T2): Pi 0.85.1 有 8 个内置工具，nini 此前 6 个；
-/// 本次补上 `ls`（`powershell` 是 Windows 专用，有意不做，
+/// v0.10.8 (T2): Pi 0.85.1 有 8 个内置工具，nini 此前 7 个；
+/// 本次补上 `web_fetch`（`powershell` 是 Windows 专用，有意不做，
 /// 见 README known limitations）。
 pub(crate) fn build_tools() -> ToolRegistry {
     let bash: Arc<dyn Tool> = Arc::new(BashTool::new());
@@ -25,6 +27,7 @@ pub(crate) fn build_tools() -> ToolRegistry {
     let grep: Arc<dyn Tool> = Arc::new(GrepTool::new());
     let find: Arc<dyn Tool> = Arc::new(FindTool::new());
     let ls: Arc<dyn Tool> = Arc::new(LsTool::new());
+    let moli_fetch: Arc<dyn Tool> = Arc::new(MoliFetchTool::new());
     let mut reg = ToolRegistry::new();
     reg.register_mut(bash);
     reg.register_mut(read);
@@ -33,6 +36,7 @@ pub(crate) fn build_tools() -> ToolRegistry {
     reg.register_mut(grep);
     reg.register_mut(find);
     reg.register_mut(ls);
+    reg.register_mut(moli_fetch);
     reg
 }
 
@@ -41,7 +45,7 @@ pub(crate) fn build_tools() -> ToolRegistry {
 ///
 /// Filtering rules (in order):
 ///   1. `--no-tools`        → drop everything
-///   2. `--no-builtin-tools` → drop the 6 built-in tools
+///   2. `--no-builtin-tools` → drop the built-in tools
 ///   3. `--tools a,b,c`     → keep only the named tools
 ///   4. `--exclude-tools a` → drop the named tools
 ///
@@ -53,7 +57,16 @@ pub(crate) fn filter_tools(
     no_tools: bool,
     no_builtin: bool,
 ) -> ToolRegistry {
-    let builtin = ["bash", "read", "write", "edit", "grep", "find", "ls"];
+    let builtin = [
+        "bash",
+        "read",
+        "write",
+        "edit",
+        "grep",
+        "find",
+        "ls",
+        "web_fetch",
+    ];
     let tools: Vec<(String, Arc<dyn Tool>)> = registry
         .tools()
         .map(|t| (t.name().to_string(), t))
@@ -86,11 +99,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn build_tools_registers_all_seven() {
+    fn build_tools_registers_all_eight() {
         let reg = build_tools();
         let names: Vec<&str> = reg.tools().map(|t| t.name()).collect();
-        assert_eq!(names.len(), 7, "expected 7 built-in tools");
-        for n in &["bash", "read", "write", "edit", "grep", "find"] {
+        assert_eq!(
+            names.len(),
+            8,
+            "expected 8 built-in tools (current: {names:?})"
+        );
+        for n in &[
+            "bash",
+            "read",
+            "write",
+            "edit",
+            "grep",
+            "find",
+            "ls",
+            "web_fetch",
+        ] {
             assert!(names.contains(&n), "missing tool: {n}");
         }
     }
@@ -106,7 +132,7 @@ mod tests {
     fn filter_tools_no_builtin_drops_only_builtins() {
         let reg = build_tools();
         let out = filter_tools(reg, &[], &[], false, true);
-        assert_eq!(out.tools().count(), 0, "all 7 are builtin");
+        assert_eq!(out.tools().count(), 0, "all 8 are builtin");
     }
 
     #[test]
@@ -124,7 +150,7 @@ mod tests {
         let deny = vec!["bash".to_string()];
         let out = filter_tools(reg, &[], &deny, false, false);
         let names: Vec<&str> = out.tools().map(|t| t.name()).collect();
-        assert_eq!(names.len(), 6);
+        assert_eq!(names.len(), 7);
         assert!(!names.contains(&"bash"));
     }
 
@@ -149,8 +175,8 @@ fn every_built_in_tool_has_system_prompt_contribution() {
     let names: Vec<&str> = reg.tools().map(|t| t.name()).collect();
     assert_eq!(
         names.len(),
-        7,
-        "build_tools() must register exactly 7 tools (current: {names:?})"
+        8,
+        "build_tools() must register exactly 8 tools (current: {names:?})"
     );
     for name in &names {
         let tools_for_prompt = build_tools();
