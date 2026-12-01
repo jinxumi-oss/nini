@@ -20,15 +20,6 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// v1.0 (P1-6): synchronous entry point for the blocking `BashOperations`
-/// caller (`operations.rs`). It shields the blocking wait with a
-/// `tokio::task::spawn_blocking` so the TUI event loop is not blocked
-/// for the duration of the child (previously `run_blocking_with_timeout`
-/// blocked the caller synchronously). All behavior is unchanged: the
-/// process-group kill, timeout semantics, and `BashResult` fields are
-/// identical to the blocking path — the async path only moves the wait
-/// off the calling thread.
-
 /// Default command timeout for `!cmd` in the TUI. Shorter than the bash
 /// tool's 2-minute default because `!cmd` is interactive — users expect
 /// feedback quickly. Override via `~/.nini/agent/settings.json` `bashTimeoutMs`.

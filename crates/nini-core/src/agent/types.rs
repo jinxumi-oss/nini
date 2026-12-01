@@ -5,10 +5,9 @@
 //! re-export them so existing call sites keep resolving the same
 //! paths (`crate::agent::AgentPhase`, `crate::agent::RunConfig`, …).
 
-use crate::provider::{Message, Provider, ProviderError, Request, StreamEvent, ToolSpec, Usage};
-use crate::tool::{ToolContext, ToolError, ToolOutput, ToolRegistry};
+use crate::provider::{Message, ProviderError, Usage};
+use crate::tool::{ToolContext, ToolError, ToolOutput};
 use serde::{Deserialize, Serialize};
-use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use thiserror::Error;
@@ -53,23 +52,12 @@ pub const RUNAWAY_TURN_BACKSTOP: usize = 20_000;
 /// 兜住「模型每次都截断」这种真正的死局：超过它就结束运行并汇报，
 /// 而不是永远烧输出预算。
 pub const MAX_CONSECUTIVE_TRUNCATIONS: usize = 5;
+
 /// Agent event emitted to consumers (UI, logs, etc.).
 /// Phase indicator surfaced to the UI / extension host. Mirrors the five
 /// states used by Pi's `StatusIndicator` component (see
 /// `dist/modes/interactive/components/status-indicator.js`):
 /// Idle / Working / Compacting / Retrying / BranchSummary.
-
-/// How many tool calls the repeat tracker remembers.
-///
-/// Prevention 1: only the recent calls matter — a repeat that happened
-/// far in the past is no longer relevant to the model's current decision.
-/// Keeping the window bounded keeps memory flat on a long run.
-pub(crate) const MAX_TRACKED_CALLS: usize = 200;
-
-/// Default maximum number of retry attempts for transient errors.
-/// Mirrors Pi's `_runDefaultCompaction` retry pattern (max 3 attempts
-/// in v0.84.3 for compaction; we use 3 for general LLM streaming too).
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "phase", rename_all = "snake_case")]
 pub enum AgentPhase {
@@ -286,9 +274,12 @@ impl AbortHandle {
     }
 }
 
-/// Run configuration.
 /// Per-model retry policy for transient LLM errors. Mirrors pi's
 /// `RetrySettings` from `core/settings-manager.js`.
+///
+/// Default maximum number of retry attempts for transient errors.
+/// Mirrors Pi's `_runDefaultCompaction` retry pattern (max 3 attempts
+/// in v0.84.3 for compaction; we use 3 for general LLM streaming too).
 #[derive(Debug, Clone)]
 pub struct RetrySettings {
     /// Maximum number of retry attempts before giving up.
