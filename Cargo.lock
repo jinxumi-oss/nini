@@ -1300,7 +1300,7 @@ dependencies = [
 
 [[package]]
 name = "nini-ai"
-version = "1.0.3"
+version = "1.1.0"
 dependencies = [
  "async-stream",
  "chrono",
@@ -1322,7 +1322,7 @@ dependencies = [
 
 [[package]]
 name = "nini-cli"
-version = "1.0.3"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1345,7 +1345,7 @@ dependencies = [
 
 [[package]]
 name = "nini-conformance"
-version = "1.0.3"
+version = "1.1.0"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -1358,7 +1358,7 @@ dependencies = [
 
 [[package]]
 name = "nini-core"
-version = "1.0.3"
+version = "1.1.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -1381,7 +1381,7 @@ dependencies = [
 
 [[package]]
 name = "nini-ext"
-version = "1.0.3"
+version = "1.1.0"
 dependencies = [
  "async-trait",
  "libloading",
@@ -1393,7 +1393,7 @@ dependencies = [
 
 [[package]]
 name = "nini-session"
-version = "1.0.3"
+version = "1.1.0"
 dependencies = [
  "chrono",
  "nini-core",
@@ -1406,7 +1406,7 @@ dependencies = [
 
 [[package]]
 name = "nini-tools"
-version = "1.0.3"
+version = "1.1.0"
 dependencies = [
  "async-trait",
  "ignore",
@@ -1424,7 +1424,7 @@ dependencies = [
 
 [[package]]
 name = "nini-tui"
-version = "1.0.3"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "arboard",
