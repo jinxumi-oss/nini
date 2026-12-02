@@ -94,6 +94,14 @@ pub(crate) struct AppConfig {
     /// produced it and the config that carried it stay in one struct.
     #[allow(dead_code)]
     pub verbose: bool,
+    /// v0.16: `--no-context-files`. Skips AGENTS.md global-rule loading.
+    pub no_context_files: bool,
+    /// v0.16: `--context-file <path>` (repeatable). Extra rule files to
+    /// inject, appended after the discovered files.
+    pub context_file_paths: Vec<std::path::PathBuf>,
+    /// v0.16: was the project trusted for this run (`--approve`)? Gates
+    /// project-level AGENTS.md files.
+    pub trusted: bool,
 }
 
 impl AppConfig {
@@ -124,6 +132,9 @@ impl AppConfig {
             max_parallel_tools: None,
             tool_execution: None,
             verbose: false,
+            no_context_files: false,
+            context_file_paths: Vec::new(),
+            trusted: false,
         }
     }
 
@@ -193,6 +204,81 @@ pub(crate) fn build_run_tools(
             cfg.no_builtin_tools,
         ),
         cwd,
+    )
+}
+
+/// Load the context files (global rules) for one run, applying the CLI
+/// switches.
+///
+/// - `--no-context-files` skips discovery entirely.
+/// - `--context-file <path>` appends extra rule files after the discovered
+///   ones (same override semantics as `--skill`).
+///
+/// The project-level walk is gated by the trust decision: a project's
+/// `AGENTS.md` is only loaded when the run was approved (`--approve`) or
+/// the trust store already has this cwd at `Trusted`. The user-level
+/// global rule (`~/.nini/agent/AGENTS.md`) is the user's own file for nini
+/// and loads unconditionally — it is not a per-project trust decision.
+///
+/// Returns `(files to inject, diagnostics, read errors)`.
+pub(crate) fn load_context_files_for_run(
+    cwd: &std::path::Path,
+    trusted: bool,
+    cfg: &AppConfig,
+) -> (
+    Vec<nini_core::context_files::ContextFile>,
+    Vec<String>,
+    Vec<String>,
+) {
+    if cfg.no_context_files {
+        return (Vec::new(), Vec::new(), Vec::new());
+    }
+    let mut result = nini_core::context_files::load_context_files(cwd);
+    // Project-level files are a trust decision: without `--approve`, keep
+    // them only when the trust store has this cwd at `Trusted`.
+    if !trusted && !project_cwd_is_trusted(cwd) {
+        let agent_dir = nini_core::paths::agent_dir();
+        result
+            .files
+            .retain(|f| f.path.parent().is_some_and(|p| Some(p) == agent_dir.as_deref()));
+    }
+    // Explicit `--context-file` paths are always injected, whatever the
+    // trust decision: the user named them on the command line.
+    let mut diagnostics = Vec::new();
+    for p in &cfg.context_file_paths {
+        match std::fs::read_to_string(p) {
+            Ok(content) => {
+                result.files.push(nini_core::context_files::ContextFile {
+                    path: p.clone(),
+                    content,
+                });
+                diagnostics.push(format!("{} (explicit)", p.display()));
+            }
+            Err(e) => result.errors.push(format!("{}: {e}", p.display())),
+        }
+    }
+    diagnostics.extend(
+        result
+            .files
+            .iter()
+            .map(|f| f.path.display().to_string())
+            .collect::<Vec<_>>(),
+    );
+    (result.files, diagnostics, result.errors)
+}
+
+/// The trust store's decision for this cwd. A missing or malformed store
+/// is not a grant: only an explicit `Trusted` level counts.
+fn project_cwd_is_trusted(cwd: &std::path::Path) -> bool {
+    let Some(store_path) = nini_core::project_trust::ProjectTrustStore::default_path() else {
+        return false;
+    };
+    let Ok(store) = nini_core::project_trust::ProjectTrustStore::load(&store_path) else {
+        return false;
+    };
+    matches!(
+        store.get_for_cwd(cwd.to_string_lossy().as_ref()).level,
+        nini_core::project_trust::TrustLevel::Trusted
     )
 }
 
@@ -318,6 +404,14 @@ pub(crate) fn build_tui_run_config(
             n,
         )
     };
+    // v0.16: global rules / context files. Same diagnostic style as the
+    // skills above — the files that were loaded are reported at startup,
+    // and the number the user sees is the number the prompt carries.
+    let (context_files, _context_diagnostics, context_errors) =
+        load_context_files_for_run(cwd, cfg.trusted, cfg);
+    for err in &context_errors {
+        eprintln!("[nini] context file: {err}");
+    }
     // The request's `max_tokens` ceiling is the selected model's own
     // `maxTokens` from the user's `models.json`, not a hardcoded 8192
     // (Pi composes the request from the model definition).
@@ -331,6 +425,7 @@ pub(crate) fn build_tui_run_config(
             cwd,
             tools,
             &skills_prompt,
+            &context_files,
             cfg.system_prompt.as_deref(),
             cfg.append_system_prompt.as_deref(),
         )),
@@ -1167,6 +1262,9 @@ mod p0_1_skills_tests {
             max_parallel_tools: None,
             tool_execution: None,
             verbose: false,
+            no_context_files: false,
+            context_file_paths: Vec::new(),
+            trusted: false,
         }
     }
 
@@ -1448,6 +1546,9 @@ mod trust_wiring_tests {
             max_parallel_tools: None,
             tool_execution: None,
             verbose: false,
+            no_context_files: false,
+            context_file_paths: Vec::new(),
+            trusted: false,
         }
     }
 
@@ -1820,6 +1921,9 @@ mod provider_fallback_tests {
             max_parallel_tools: None,
             tool_execution: None,
             verbose: false,
+            no_context_files: false,
+            trusted: false,
+            context_file_paths: Vec::new(),
         }
     }
 
@@ -2053,5 +2157,116 @@ mod max_tokens_tests {
             Some(8192),
             "an undeclared model must fall back to 8192"
         );
+    }
+}
+
+/// v0.16 — context files / global rules: the trust gate and the CLI switches.
+///
+/// The user-level rule always loads; the project-level rule only loads when
+/// the run is trusted. `--no-context-files` kills both; `--context-file`
+/// injects regardless of trust.
+#[cfg(test)]
+mod context_files_tests {
+    use super::p0_1_skills_tests_support::{env_guard, isolate_home};
+    use super::*;
+
+    fn write(path: &std::path::Path, content: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    /// A fresh scratch root for one test, with HOME/agent dir pointed at
+    /// it. The global env lock is held for the whole test.
+    fn isolated(tag: &str) -> (std::sync::MutexGuard<'static, ()>, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "nini-cf-tests-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let g = env_guard();
+        isolate_home(&root);
+        (g, root)
+    }
+
+    /// The user-level global rule loads with no approval and no trust store.
+    #[test]
+    fn user_level_global_rule_loads_without_trust() {
+        let (_g, root) = isolated("user-rule");
+        let agent = std::path::PathBuf::from(std::env::var("NINI_AGENT_DIR").unwrap());
+        write(&agent.join("AGENTS.md"), "GLOBAL-RULE");
+        let cwd = root.join("proj");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let cfg = AppConfig::for_tool_selection();
+        let (files, _diag, errors) = load_context_files_for_run(&cwd, false, &cfg);
+        assert!(errors.is_empty(), "errors: {errors:?}");
+        assert_eq!(files.len(), 1, "only the user-level rule should load");
+        assert_eq!(files[0].content, "GLOBAL-RULE");
+    }
+
+    /// A project AGENTS.md is withheld without `--approve`, even when the
+    /// user-level rule is present.
+    #[test]
+    fn project_rule_is_withheld_without_approve() {
+        let (_g, root) = isolated("proj-rule");
+        let agent = std::path::PathBuf::from(std::env::var("NINI_AGENT_DIR").unwrap());
+        write(&agent.join("AGENTS.md"), "GLOBAL-RULE");
+        let cwd = root.join("proj");
+        std::fs::create_dir_all(&cwd).unwrap();
+        write(&cwd.join("AGENTS.md"), "PROJECT-RULE");
+        let cfg = AppConfig::for_tool_selection();
+        let (files, _diag, _errors) = load_context_files_for_run(&cwd, false, &cfg);
+        assert_eq!(files.len(), 1, "project rule must be withheld without trust");
+        assert_eq!(files[0].content, "GLOBAL-RULE");
+    }
+
+    /// `--approve` lets the project rule through.
+    #[test]
+    fn project_rule_loads_with_approve() {
+        let (_g, root) = isolated("proj-approved");
+        let agent = std::path::PathBuf::from(std::env::var("NINI_AGENT_DIR").unwrap());
+        write(&agent.join("AGENTS.md"), "GLOBAL-RULE");
+        let cwd = root.join("proj");
+        std::fs::create_dir_all(&cwd).unwrap();
+        write(&cwd.join("AGENTS.md"), "PROJECT-RULE");
+        let mut cfg = AppConfig::for_tool_selection();
+        cfg.trusted = true;
+        let (files, _diag, _errors) = load_context_files_for_run(&cwd, true, &cfg);
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].content, "GLOBAL-RULE");
+        assert_eq!(files[1].content, "PROJECT-RULE");
+    }
+
+    /// `--no-context-files` disables everything.
+    #[test]
+    fn no_context_files_disables_everything() {
+        let (_g, root) = isolated("disabled");
+        let agent = std::path::PathBuf::from(std::env::var("NINI_AGENT_DIR").unwrap());
+        write(&agent.join("AGENTS.md"), "GLOBAL-RULE");
+        let cwd = root.join("proj");
+        std::fs::create_dir_all(&cwd).unwrap();
+        write(&cwd.join("AGENTS.md"), "PROJECT-RULE");
+        let mut cfg = AppConfig::for_tool_selection();
+        cfg.no_context_files = true;
+        cfg.trusted = true;
+        let (files, _diag, errors) = load_context_files_for_run(&cwd, true, &cfg);
+        assert!(files.is_empty());
+        assert!(errors.is_empty());
+    }
+
+    /// `--context-file` injects a named file regardless of trust.
+    #[test]
+    fn explicit_context_file_injects_regardless_of_trust() {
+        let (_g, root) = isolated("explicit");
+        let extra = root.join("extra-rules.md");
+        write(&extra, "EXTRA-RULE");
+        let cwd = root.join("proj");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let mut cfg = AppConfig::for_tool_selection();
+        cfg.context_file_paths.push(extra.clone());
+        let (files, diag, _errors) = load_context_files_for_run(&cwd, false, &cfg);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].content, "EXTRA-RULE");
+        assert!(diag.iter().any(|d| d.contains("(explicit)")));
     }
 }

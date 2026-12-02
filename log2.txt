@@ -1,0 +1,259 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on build directory
+warning: unused imports: `ToolContext` and `ToolError`
+  --> crates/nini-core/src/agent.rs:10:19
+   |
+10 | use crate::tool::{ToolContext, ToolError, ToolOutput, ToolRegistry};
+   |                   ^^^^^^^^^^^  ^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `Deserialize` and `Serialize`
+  --> crates/nini-core/src/agent.rs:14:13
+   |
+14 | use serde::{Deserialize, Serialize};
+   |             ^^^^^^^^^^^  ^^^^^^^^^
+
+warning: unused imports: `AtomicBool` and `Ordering`
+  --> crates/nini-core/src/agent.rs:16:25
+   |
+16 | use std::sync::atomic::{AtomicBool, Ordering};
+   |                         ^^^^^^^^^^  ^^^^^^^^
+
+warning: unused import: `thiserror::Error`
+  --> crates/nini-core/src/agent.rs:18:5
+   |
+18 | use thiserror::Error;
+   |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `tokio::sync::Notify`
+  --> crates/nini-core/src/agent.rs:19:5
+   |
+19 | use tokio::sync::Notify;
+   |     ^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `Request`, `StreamEvent`, and `ToolSpec`
+ --> crates/nini-core/src/agent/types.rs:8:57
+  |
+8 | use crate::provider::{Message, Provider, ProviderError, Request, StreamEvent, ToolSpec, Usage};
+  |                                                         ^^^^^^^  ^^^^^^^^^^^  ^^^^^^^^
+
+warning: unused import: `ToolRegistry`
+ --> crates/nini-core/src/agent/types.rs:9:55
+  |
+9 | use crate::tool::{ToolContext, ToolError, ToolOutput, ToolRegistry};
+  |                                                       ^^^^^^^^^^^^
+
+warning: unused import: `std::pin::Pin`
+  --> crates/nini-core/src/agent/types.rs:11:5
+   |
+11 | use std::pin::Pin;
+   |     ^^^^^^^^^^^^^
+
+warning: unused import: `Provider`
+ --> crates/nini-core/src/agent/types.rs:8:32
+  |
+8 | use crate::provider::{Message, Provider, ProviderError, Request, StreamEvent, ToolSpec, Usage};
+  |                                ^^^^^^^^
+
+warning: constant `MAX_TRACKED_CALLS` is never used
+  --> crates/nini-core/src/agent/types.rs:67:18
+   |
+67 | pub(crate) const MAX_TRACKED_CALLS: usize = 200;
+   |                  ^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `nini-core` (lib) generated 10 warnings (run `cargo fix --lib -p nini-core` to apply 8 suggestions)
+warning: unused variable: `ctx`
+   --> crates/nini-tools/src/moli_fetch.rs:172:42
+    |
+172 |     async fn execute(&self, args: Value, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
+    |                                          ^^^ help: if this is intentional, prefix it with an underscore: `_ctx`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `header_end` is never read
+   --> crates/nini-tools/src/moli_fetch.rs:291:26
+    |
+291 |     let mut header_end = None;
+    |                          ^^^^ this value is reassigned later and never used
+...
+309 |             header_end = Some(pos);
+    |             ---------------------- `header_end` is overwritten here before the previous value is read
+    |
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: `nini-tools` (lib) generated 2 warnings (run `cargo fix --lib -p nini-tools` to apply 1 suggestion)
+warning: `nini-tools` (lib test) generated 2 warnings (2 duplicates)
+    Finished `test` profile [unoptimized] target(s) in 0.36s
+     Running unittests src/lib.rs (target/debug/build/nini-tools/91f3f5e577233176/out/nini_tools-91f3f5e577233176)
+
+running 106 tests
+test bash::tests::bash_contribution_carries_anti_loop_guidelines ... ok
+test bash::tests::bash_spec_is_concise_and_nonoverlapping ... ok
+test bash::tests::floor_char_boundary_lands_on_boundaries ... ok
+test bash::tests::kill_process_tree_skips_pids_outside_i32_range ... ok
+test bash::tests::line_counter_handles_trailing_newline ... ok
+test bash::tests::the_shell_is_not_taken_from_the_environment ... ok
+test bash::tests::read_stream_capped_counts_lines_like_bytecount_lines ... ok
+test bash::tests::stderr_captured ... ok
+test bash::tests::echo_command ... ok
+test bash::tests::nonzero_exit_marks_error ... ok
+test bash::tests::truncate_short_input_passes_through ... ok
+test bash::tests::truncate_keeps_the_tail_when_too_many_lines ... ok
+test diff::tests::add_to_empty ... ok
+test diff::tests::context_collapse_with_gap ... ok
+test diff::tests::diff_summary_counts_correctly ... ok
+test diff::tests::empty_old_and_new ... ok
+test diff::tests::modification_shows_both ... ok
+test diff::tests::multi_line_modification_preserves_all_lines ... ok
+test diff::tests::no_change_returns_only_context ... ok
+test diff::tests::render_unified_format ... ok
+test bash::tests::truncate_multibyte_output_at_every_byte_budget_does_not_panic ... ok
+test diff::tests::simple_addition ... ok
+test diff::tests::simple_removal ... ok
+test edit::diff_integration_tests::edit_diff_renders_unified_format ... ok
+test edit::diff_integration_tests::edit_returns_diff_in_details ... ok
+test edit::tests::a_failing_member_aborts_the_whole_batch ... ok
+test edit::tests::apply_all_handles_several_disjoint_replacements ... ok
+test edit::tests::apply_logic ... ok
+test bash_runner::tests::timeout_zero_means_no_timeout ... ok
+test edit::tests::edit_rejects_empty_old_text ... ok
+test edit::tests::edit_rejects_multiple_matches ... ok
+test edit::tests::edit_rejects_zero_matches ... ok
+test edit::tests::edit_spec_is_concise_and_nonoverlapping ... ok
+test find::tests::find_spec_is_concise_and_nonoverlapping ... ok
+test find::tests::glob_to_regex_basic ... ok
+test find::tests::find_returns_empty_message_when_no_matches ... ok
+test grep::tests::grep_finds_matching_files ... ok
+test grep::tests::grep_invalid_regex_reports_error ... ok
+test find::tests::find_returns_matching_files ... ok
+test grep::tests::grep_spec_is_concise_and_nonoverlapping ... ok
+test ls::tests::empty_directory_says_so ... ok
+test ls::tests::a_file_is_not_a_directory ... ok
+test grep::tests::grep_no_matches_returns_message ... ok
+test ls::tests::missing_path_is_an_error_not_an_empty_list ... ok
+test ls::tests::lists_entries_sorted_with_directory_suffix ... ok
+test moli_fetch::tests::format_parse_accepts_the_allowed_values ... ok
+test moli_fetch::tests::format_parse_rejects_unknown_values ... ok
+test ls::tests::reports_entry_limit_with_an_actionable_notice ... ok
+test edit::tests::edit_replaces_single_occurrence ... ok
+test bash::tests::read_stream_capped_drains_past_the_cap ... ok
+test moli_fetch::tests::looks_like_html_detects_html_and_json ... ok
+test moli_fetch::tests::strip_html_tags_drops_scripts_and_head_content ... ok
+test moli_fetch::tests::js_shell_html_falls_back_to_moli ... ok
+test moli_fetch::tests::invalid_moli_path_reports_error_without_panic ... ok
+test mutation_queue::tests::temp_names_are_unique_per_call ... ok
+test mutation_queue::tests::relative_and_absolute_spellings_share_one_key ... ok
+test operations::tests::bash_which_finds_absolute_paths ... ok
+test operations::tests::bash_which_returns_none_for_nonexistent ... ok
+test bash_runner::tests::echo_returns_output ... ok
+test bash_runner::tests::nonzero_exit_marks_not_ok ... ok
+test bash_runner::tests::stderr_captured_separately ... ok
+test bash_runner::tests::timeout_above_max_clamped ... ok
+test operations::tests::default_read_operations_errors_on_missing ... ok
+test operations::tests::kill_pg_default_impl_is_a_logged_no_op ... ok
+test operations::tests::default_read_operations_reads_a_file ... ok
+test operations::tests::mock_bash_operations_returns_canned_response ... ok
+test operations::tests::mock_read_operations_returns_canned_content ... ok
+test operations::tests::default_bash_operations_can_echo ... ok
+test operations::tests::default_bash_operations_captures_nonzero_exit ... ok
+test read::tests::bare_read_is_capped_and_says_so ... ok
+test bash::tests::read_stream_capped_bounds_memory_but_keeps_counting ... ok
+test read::tests::huge_limit_does_not_overflow ... ok
+test read::tests::explicit_limit_is_respected ... ok
+test read::tests::oversized_file_is_refused_before_loading ... ok
+test read::tests::offset_without_limit_does_not_overflow ... ok
+test read::tests::read_missing_file_returns_error ... ok
+test read::tests::read_full_file ... ok
+test read::tests::read_spec_is_concise_and_nonoverlapping ... ok
+test read::tests::read_with_offset_and_limit ... ok
+test read::tests::short_file_is_not_marked_truncated ... ok
+test truncate::tests::first_line_over_the_limit_yields_empty_content ... ok
+test read::tests::system_prompt_states_the_new_defaults ... ok
+test truncate::tests::head_keeps_whole_lines_only ... ok
+test truncate::tests::line_truncation_marks_itself ... ok
+test truncate::tests::short_content_is_untouched ... ok
+test truncate::tests::tail_may_keep_a_partial_line ... ok
+test bash::tests::truncate_multibyte_output_does_not_panic ... ok
+test write::tests::write_creates_new_file ... ok
+test write::tests::write_creates_parent_dirs ... ok
+test write::tests::write_rejects_missing_path ... ok
+test operations::tests::default_bash_operations_separates_stderr ... ok
+test write::tests::write_overwrites_existing_file ... ok
+test write::tests::write_rejects_comments_dominated ... ok
+test write::tests::write_rejects_timer_patch ... ok
+test moli_fetch::tests::static_html_takes_l1_http_path ... ok
+test moli_fetch::tests::json_api_response_is_returned_verbatim ... ok
+test mutation_queue::tests::same_path_serialises_different_paths_do_not ... ok
+test procgroup::tests::parent_keeps_its_own_process_group ... ok
+test procgroup::tests::async_constructor_isolates_process_group ... ok
+test procgroup::tests::sync_constructor_isolates_process_group ... ok
+test bash::tests::huge_command_output_is_capped_not_buffered ... ok
+test bash_runner::tests::timeout_kills_long_command ... ok
+test operations::tests::default_bash_operations_timeout_kills_command ... ok
+test bash::tests::timeout_does_not_sit_out_the_full_grace_period ... ok
+test bash::tests::timeout_kills_slow_command ... ok
+test bash::tests::timeout_kills_grandchildren_via_process_group ... ok
+
+test result: ok. 106 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.10s
+
+     Running tests/diff_context.rs (target/debug/build/nini-tools/6297c25ec8893cf2/out/diff_context-6297c25ec8893cf2)
+
+running 3 tests
+test a_small_change_does_not_dump_the_whole_file ... ok
+test context_around_the_change_is_kept ... ok
+test the_edit_tool_result_does_not_echo_the_whole_file ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+
+     Running tests/edit_contract.rs (target/debug/build/nini-tools/4a091918696748d7/out/edit_contract-4a091918696748d7)
+
+running 6 tests
+test the_advertised_schema_is_pis ... ok
+test an_empty_edits_list_is_rejected ... ok
+test an_ambiguous_replacement_is_rejected ... ok
+test a_missing_replacement_reports_the_offending_index ... ok
+test accepts_pi_edits_array_with_disjoint_replacements ... ok
+test old_single_replacement_shape_still_works ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/mutation_queue.rs (target/debug/build/nini-tools/9ee3609824bf66dd/out/mutation_queue-9ee3609824bf66dd)
+
+running 3 tests
+test different_files_still_execute_in_parallel ... ok
+test an_edit_and_a_write_to_one_file_do_not_interleave ... ok
+test concurrent_edits_to_one_file_all_survive ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/tool_disambiguation.rs (target/debug/build/nini-tools/e3f6cd5c6541b683/out/tool_disambiguation-e3f6cd5c6541b683)
+
+running 3 tests
+test ls_owns_listing_and_find_owns_the_glob ... ok
+test a_listing_request_has_an_exact_owner ... ok
+test the_three_tools_present_different_guidance ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/truncation_parity.rs (target/debug/build/nini-tools/c1b9604244174d2b/out/truncation_parity-c1b9604244174d2b)
+
+running 5 tests
+test head_truncation_matches_pi_case_by_case ... ok
+test size_formatting_matches_pi ... ok
+test tail_truncation_matches_pi_case_by_case ... ok
+test line_truncation_matches_pi_case_by_case ... ok
+test the_constants_match_pi ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests nini_tools
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

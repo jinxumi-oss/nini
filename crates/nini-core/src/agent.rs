@@ -1846,6 +1846,9 @@ impl Agent {
 
                 {
                     use futures_util::StreamExt;
+                    let request_model = req_config.model.clone();
+                    let ttfb_started = std::time::Instant::now();
+                    let mut ttfb_logged = false;
                     let mut stream = Box::pin(provider.stream(request));
                     // Stash the most recent stream error so the retry
                     // branch can inspect it after breaking out.
@@ -1856,6 +1859,16 @@ impl Agent {
                             ev = next => ev,
                             _ = abort.wait_aborted() => None,
                         };
+                        if !ttfb_logged {
+                            if let Some(Ok(_)) = &ev {
+                                ttfb_logged = true;
+                                eprintln!(
+                                    "[ttfb] ms={} model={}",
+                                    ttfb_started.elapsed().as_millis(),
+                                    request_model
+                                );
+                            }
+                        }
                         match ev {
                             Some(Ok(StreamEvent::MessageStart { .. })) => {
                                 // Ignore for now; could surface model id.

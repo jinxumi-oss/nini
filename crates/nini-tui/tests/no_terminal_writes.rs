@@ -108,10 +108,11 @@ const STDERR_WHITELIST: &[(&str, usize, &str)] = &[
     ),
     (
         "crates/nini-core/src/agent.rs",
-        6,
+        7,
         "library diagnostics. While the TUI runs, the terminal guard \
          catches them and they become transcript notices; outside the \
-         TUI, stderr is the only channel the library has",
+         TUI, stderr is the only channel the library has. +1 for \
+         llm.first_event TTFB eprintln (S1, /tmp/pi-work/ttfb)",
     ),
     (
         "crates/nini-core/src/agent_hooks.rs",
@@ -137,13 +138,14 @@ const STDERR_WHITELIST: &[(&str, usize, &str)] = &[
     // all and a whitelist entry for it would be a stale exemption.
     (
         "crates/nini-cli/src/app.rs",
-        17,
+        18,
         "the TUI host: startup diagnostics (the header line and the block \
          itself — the skills that lost a name collision and the ones that \
          could not be loaded, formatted by nini-tui's `format_diagnostics`), \
-         the no-TTY usage text (printed before the TUI starts), and the \
-         agent stream error — which the guard turns into a transcript \
-         notice while the TUI runs",
+         the no-TTY usage text (printed before the TUI starts), the agent \
+         stream error — which the guard turns into a transcript notice \
+         while the TUI runs, and the context-file read errors reported at \
+         startup (v0.16 global rules)",
     ),
     (
         "crates/nini-cli/src/main.rs",
@@ -161,9 +163,10 @@ const STDERR_WHITELIST: &[(&str, usize, &str)] = &[
     ),
     (
         "crates/nini-cli/src/demo.rs",
-        15,
+        17,
         "`nini demo` narrates its script to stderr: a one-shot command \
-         that never opens a TUI",
+         that never opens a TUI. The context-file read errors join the \
+         narration (v0.16 global rules).",
     ),
     (
         "crates/nini-cli/src/provider_factory.rs",
@@ -175,13 +178,15 @@ const STDERR_WHITELIST: &[(&str, usize, &str)] = &[
     ),
     (
         "crates/nini-cli/src/acp.rs",
-        6,
+        7,
         "the ACP protocol layer's frame-level diagnostics: serialization, \
          write, parse, session-start and agent-error paths of the stdio \
          JSON-RPC server. ACP mode runs outside the TUI (nini is spawned as \
          an ACP agent by a host process, no alternate screen is painted), \
          and the TUI runtime never enters this module — stderr is the only \
-         channel this protocol layer has for its error reporting",
+         channel this protocol layer has for its error reporting. The seventh \
+         is the context-file read error reported when a session is built \
+         (v0.16 global rules)",
     ),
     (
         "crates/nini-tools/src/operations.rs",

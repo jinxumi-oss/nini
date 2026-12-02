@@ -22,42 +22,28 @@ pub(crate) fn model_for_cfg(s: &nini_core::settings::Settings) -> String {
 /// provider/model/thinking-level from `Settings`, the current working
 /// directory (so the model uses relative paths for `read`/`grep`/
 /// `find`/`write`/`edit` instead of guessing absolute paths), the
-/// tool snippets+guidelines (v0.8.6 — was hardcoded before), and
-/// any skills prompt produced by the runtime.
+/// tool snippets+guidelines (v0.8.6 — was hardcoded before), the
+/// context files / global rules (v0.16 — AGENTS.md, Pi's
+/// `contextFiles`), and any skills prompt produced by the runtime.
 pub(crate) fn settings_to_system_prompt(
     settings: &nini_core::settings::Settings,
     cwd: &std::path::Path,
     tools: &nini_core::tool::ToolRegistry,
     skills_prompt: &str,
+    context_files: &[nini_core::context_files::ContextFile],
 ) -> String {
-    settings_to_system_prompt_with(settings, cwd, tools, skills_prompt, None, None)
+    settings_to_system_prompt_with(settings, cwd, tools, skills_prompt, context_files, None, None)
 }
 
-/// The assembler, with the two CLI overrides Pi has.
-///
-/// Pi: `buildSystemPrompt` (`pi-coding-agent/src/core/system-prompt.ts:28-68`)
-///
-/// ```text
-/// 41  const appendSection = appendSystemPrompt ? `\n\n${appendSystemPrompt}` : "";
-/// 46  if (customPrompt) {
-/// 47      let prompt = customPrompt;          // the base is REPLACED
-/// 49      if (appendSection) prompt += appendSection;
-/// 55      … <project_context> (AGENTS.md)
-/// 66      … formatSkillsForPrompt(skills)
-/// 68  } else { … the normal base … }
-/// ```
-///
-/// v0.10 (fix): `--system-prompt` and `--append-system-prompt` were
-/// destructured as `_` in `main.rs` — accepted, described in `--help` as
-/// "Override the system prompt" / "Append to the system prompt", and dropped.
-/// Everything appended *after* the base stays appended after a custom base:
-/// the skills block, the tool self-descriptions and the working-directory
-/// hint are not part of the base, they are what surrounds it.
+/// The assembler, with the CLI overrides Pi has and the context files
+/// / global rules that Pi injects as `contextFiles`
+/// (`references/spec-v0.85.1/system-prompt/system-prompt.ts:55-63`).
 pub(crate) fn settings_to_system_prompt_with(
     settings: &nini_core::settings::Settings,
     cwd: &std::path::Path,
     tools: &nini_core::tool::ToolRegistry,
     skills_prompt: &str,
+    context_files: &[nini_core::context_files::ContextFile],
     custom_prompt: Option<&str>,
     append_prompt: Option<&str>,
 ) -> String {
@@ -93,6 +79,12 @@ pub(crate) fn settings_to_system_prompt_with(
             s.push('\n');
         }
     }
+    // v0.16: global rules / context files. Injected in Pi's shape, after
+    // the append section and before the skills block — the same position
+    // Pi's `buildSystemPrompt` puts `contextFiles` (custom and default
+    // branches alike), so a custom `--system-prompt` still carries the
+    // rules.
+    s.push_str(&nini_core::context_files::format_context_files_for_prompt(context_files));
     s.push_str(skills_prompt);
     // v0.10.8 (T3): **工具段不再在这里拼**。
     //
@@ -139,7 +131,9 @@ mod tests {
     fn system_prompt_includes_identity_and_tools() {
         let s = Settings::default();
         let tools = ToolRegistry::new();
-        let prompt = settings_to_system_prompt(&s, std::path::Path::new("/tmp/proj"), &tools, "");
+        let prompt = settings_to_system_prompt(
+            &s, std::path::Path::new("/tmp/proj"), &tools, "", &[]
+        );
         assert!(prompt.contains("Pi-compatible Rust coding agent"));
         // v0.8.6: hardcoded "Available tools: ..." line replaced with
         // the snippet+guidelines sections from the live registry.
@@ -152,8 +146,9 @@ mod tests {
         let s = Settings::default();
         let skills = "\n\n[Skills] foo, bar";
         let tools = ToolRegistry::new();
-        let prompt =
-            settings_to_system_prompt(&s, std::path::Path::new("/tmp/proj"), &tools, skills);
+        let prompt = settings_to_system_prompt(
+            &s, std::path::Path::new("/tmp/proj"), &tools, skills, &[]
+        );
         assert!(prompt.ends_with(skills));
     }
 
@@ -164,7 +159,9 @@ mod tests {
         s.model = Some("claude-opus".into());
         s.thinking_level = Some("high".into());
         let tools = ToolRegistry::new();
-        let prompt = settings_to_system_prompt(&s, std::path::Path::new("/tmp/proj"), &tools, "");
+        let prompt = settings_to_system_prompt(
+            &s, std::path::Path::new("/tmp/proj"), &tools, "", &[]
+        );
         assert!(prompt.contains("Default provider: anthropic"));
         assert!(prompt.contains("Default model: claude-opus"));
         assert!(prompt.contains("Thinking level: high"));
@@ -180,7 +177,7 @@ mod tests {
         let s = Settings::default();
         let cwd = std::path::Path::new("/home/jin/nini");
         let tools = ToolRegistry::new();
-        let prompt = settings_to_system_prompt(&s, cwd, &tools, "");
+        let prompt = settings_to_system_prompt(&s, cwd, &tools, "", &[]);
         assert!(
             prompt.contains("Working directory: /home/jin/nini"),
             "system prompt must surface cwd; got: {prompt}"
@@ -209,6 +206,7 @@ mod tests {
             std::path::Path::new("/tmp"),
             &tools,
             skills,
+            &[],
             Some("You are a terse assistant."),
             None,
         );
@@ -239,6 +237,7 @@ mod tests {
             std::path::Path::new("/tmp"),
             &tools,
             "",
+            &[],
             None,
             Some("Always run cargo test before reporting done."),
         );
@@ -262,6 +261,7 @@ mod tests {
             std::path::Path::new("/tmp"),
             &tools,
             "",
+            &[],
             Some("BASE-MARKER"),
             Some("APPEND-MARKER"),
         );
@@ -281,6 +281,7 @@ mod tests {
             std::path::Path::new("/work/project"),
             &tools,
             "",
+            &[],
             Some("Be terse."),
             None,
         );
@@ -308,6 +309,7 @@ mod tests {
             std::path::Path::new("/tmp"),
             &tools,
             "",
+            &[],
             None,
             None,
         );
@@ -316,5 +318,52 @@ mod tests {
             "the thinking level is not in the prompt, so it is not in the \
          request context: {prompt}"
         );
+    }
+
+    // ---------------------------------------------------------------------------
+    // v0.16: context files / global rules
+    // ---------------------------------------------------------------------------
+
+    /// Empty context files leave the prompt exactly as before.
+    #[test]
+    fn no_context_files_leaves_the_prompt_unchanged() {
+        let prompt = settings_to_system_prompt_with(
+            &nini_core::settings::Settings::default(),
+            std::path::Path::new("/tmp"),
+            &nini_core::tool::ToolRegistry::new(),
+            "",
+            &[],
+            None,
+            None,
+        );
+        assert!(!prompt.contains("<project_context>"));
+    }
+
+    /// The rules land in Pi's shape, after the base and before the skills
+    /// block, and survive a custom `--system-prompt` (Pi injects context
+    /// files in both branches of `buildSystemPrompt`).
+    #[test]
+    fn context_files_inject_in_pi_shape_before_the_skills_block() {
+        let files = vec![nini_core::context_files::ContextFile {
+            path: std::path::PathBuf::from("/x/AGENTS.md"),
+            content: "always run the tests".into(),
+        }];
+        let skills = "\nSKILLS-MARKER\n";
+        let prompt = settings_to_system_prompt_with(
+            &nini_core::settings::Settings::default(),
+            std::path::Path::new("/tmp"),
+            &nini_core::tool::ToolRegistry::new(),
+            skills,
+            &files,
+            Some("CUSTOM-BASE"),
+            None,
+        );
+        let base = prompt.find("CUSTOM-BASE").expect("custom base present");
+        let context = prompt.find("<project_context>").expect("context block present");
+        let skill = prompt.find("SKILLS-MARKER").expect("skills block present");
+        assert!(base < context, "rules must come after the base");
+        assert!(context < skill, "rules must come before the skills block");
+        assert!(prompt.contains("<project_instructions path=\"/x/AGENTS.md\">"));
+        assert!(prompt.contains("always run the tests"));
     }
 }

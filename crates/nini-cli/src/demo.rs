@@ -164,7 +164,13 @@ pub(crate) async fn run_demo(
     // decision. A restriction that holds in the TUI and evaporates in
     // `-p` is not a restriction.
     let tools = crate::app::build_run_tools(tool_cfg, &cwd);
-    let system = prompt_setup::settings_to_system_prompt(&settings, &cwd, &tools, &skills_prompt);
+    let (context_files, _diag, cerr) = crate::app::load_context_files_for_run(&cwd, tool_cfg.trusted, tool_cfg);
+    for err in &cerr {
+        eprintln!("[nini] context file: {err}");
+    }
+    let system = prompt_setup::settings_to_system_prompt(
+        &settings, &cwd, &tools, &skills_prompt, &context_files,
+    );
     let config = demo_run_config(tool_cfg, &settings, model, system);
     let mut agent = Agent::new(provider_impl, tools, config);
     let mut stream = std::pin::pin!(agent.run(nini_core::AgentMessage::user(task)));
@@ -294,7 +300,13 @@ pub(crate) async fn run_print(
     // decision. A restriction that holds in the TUI and evaporates in
     // `-p` is not a restriction.
     let tools = crate::app::build_run_tools(tool_cfg, &cwd);
-    let system = prompt_setup::settings_to_system_prompt(&settings, &cwd, &tools, &skills_prompt);
+    let (context_files, _diag, cerr) = crate::app::load_context_files_for_run(&cwd, tool_cfg.trusted, tool_cfg);
+    for err in &cerr {
+        eprintln!("[nini] context file: {err}");
+    }
+    let system = prompt_setup::settings_to_system_prompt(
+        &settings, &cwd, &tools, &skills_prompt, &context_files,
+    );
     let config = print_run_config(tool_cfg, &settings, model, system);
     let mut agent = Agent::new(provider_impl, tools, config);
     let mut stream = std::pin::pin!(agent.run(nini_core::AgentMessage::user(user_input)));

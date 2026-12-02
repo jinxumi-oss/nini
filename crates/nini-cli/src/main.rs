@@ -195,7 +195,8 @@ struct Args {
     #[arg(long)]
     no_builtin_tools: bool,
 
-    /// Project trust: trust (auto-load AGENTS.md etc.) or no (skip).
+    /// Project trust: `--approve` trusts this run's directory for project
+    /// AGENTS.md files.
     #[arg(short = 'a', long)]
     approve: bool,
 
@@ -277,9 +278,14 @@ struct Args {
     #[arg(long)]
     no_extensions: bool,
 
-    /// Disable AGENTS.md / CLAUDE.md context files.
+    /// Disable AGENTS.md context files (global rules).
     #[arg(long)]
     no_context_files: bool,
+
+    /// Additional global-rule file(s) to inject, beyond the discovered
+    /// AGENTS.md files. May be repeated.
+    #[arg(long, value_delimiter = ',')]
+    context_file: Vec<String>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -457,6 +463,9 @@ fn app_config_from_args(args: &Args) -> app::AppConfig {
     cfg.append_system_prompt =
         (!args.append_system_prompt.is_empty()).then(|| args.append_system_prompt.join("\n\n"));
     cfg.skill_paths = args.skill.iter().map(std::path::PathBuf::from).collect();
+    cfg.no_context_files = args.no_context_files;
+    cfg.context_file_paths = args.context_file.iter().map(std::path::PathBuf::from).collect();
+    cfg.trusted = args.approve;
     cfg.thinking = args.thinking.clone();
     cfg.max_iterations = args.max_iterations;
     cfg.max_parallel_tools = args.max_parallel_tools;
@@ -510,7 +519,6 @@ async fn main() -> Result<()> {
         api_key,
         tui_mode,
         list_models,
-        approve,
         verbose,
         offline,
         export,
@@ -519,7 +527,6 @@ async fn main() -> Result<()> {
         no_themes,
         extension,
         no_extensions,
-        no_context_files,
         ..
     } = args;
 
@@ -622,14 +629,6 @@ async fn main() -> Result<()> {
     // Feature flags with no implementation behind them. Each says what is
     // actually missing, which is the thing a user could otherwise spend an
     // hour guessing at.
-    if approve {
-        refuse(
-            "--approve",
-            "trust project files for this run. Trust is enforced per session \
-             via `/trust`; there is no command-line equivalent yet"
-                .into(),
-        );
-    }
     if offline {
         refuse(
             "--offline",
@@ -666,12 +665,6 @@ async fn main() -> Result<()> {
         refuse(
             "--no-extensions",
             "no extensions are loaded, so there is nothing to disable".into(),
-        );
-    }
-    if no_context_files {
-        refuse(
-            "--no-context-files",
-            "AGENTS.md / CLAUDE.md context files are not read by nini; the `--help` text describes a feature that does not exist yet".into(),
         );
     }
 
