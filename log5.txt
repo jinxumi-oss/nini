@@ -1,0 +1,207 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on build directory
+warning: unused imports: `ToolContext` and `ToolError`
+  --> crates/nini-core/src/agent.rs:10:19
+   |
+10 | use crate::tool::{ToolContext, ToolError, ToolOutput, ToolRegistry};
+   |                   ^^^^^^^^^^^  ^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `Deserialize` and `Serialize`
+  --> crates/nini-core/src/agent.rs:14:13
+   |
+14 | use serde::{Deserialize, Serialize};
+   |             ^^^^^^^^^^^  ^^^^^^^^^
+
+warning: unused imports: `AtomicBool` and `Ordering`
+  --> crates/nini-core/src/agent.rs:16:25
+   |
+16 | use std::sync::atomic::{AtomicBool, Ordering};
+   |                         ^^^^^^^^^^  ^^^^^^^^
+
+warning: unused import: `thiserror::Error`
+  --> crates/nini-core/src/agent.rs:18:5
+   |
+18 | use thiserror::Error;
+   |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `tokio::sync::Notify`
+  --> crates/nini-core/src/agent.rs:19:5
+   |
+19 | use tokio::sync::Notify;
+   |     ^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `Request`, `StreamEvent`, and `ToolSpec`
+ --> crates/nini-core/src/agent/types.rs:8:57
+  |
+8 | use crate::provider::{Message, Provider, ProviderError, Request, StreamEvent, ToolSpec, Usage};
+  |                                                         ^^^^^^^  ^^^^^^^^^^^  ^^^^^^^^
+
+warning: unused import: `ToolRegistry`
+ --> crates/nini-core/src/agent/types.rs:9:55
+  |
+9 | use crate::tool::{ToolContext, ToolError, ToolOutput, ToolRegistry};
+  |                                                       ^^^^^^^^^^^^
+
+warning: unused import: `std::pin::Pin`
+  --> crates/nini-core/src/agent/types.rs:11:5
+   |
+11 | use std::pin::Pin;
+   |     ^^^^^^^^^^^^^
+
+warning: unused import: `Provider`
+ --> crates/nini-core/src/agent/types.rs:8:32
+  |
+8 | use crate::provider::{Message, Provider, ProviderError, Request, StreamEvent, ToolSpec, Usage};
+  |                                ^^^^^^^^
+
+warning: constant `MAX_TRACKED_CALLS` is never used
+  --> crates/nini-core/src/agent/types.rs:67:18
+   |
+67 | pub(crate) const MAX_TRACKED_CALLS: usize = 200;
+   |                  ^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `nini-core` (lib) generated 10 warnings (run `cargo fix --lib -p nini-core` to apply 8 suggestions)
+warning: unused variable: `ctx`
+   --> crates/nini-tools/src/moli_fetch.rs:172:42
+    |
+172 |     async fn execute(&self, args: Value, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
+    |                                          ^^^ help: if this is intentional, prefix it with an underscore: `_ctx`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `header_end` is never read
+   --> crates/nini-tools/src/moli_fetch.rs:291:26
+    |
+291 |     let mut header_end = None;
+    |                          ^^^^ this value is reassigned later and never used
+...
+309 |             header_end = Some(pos);
+    |             ---------------------- `header_end` is overwritten here before the previous value is read
+    |
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: `nini-tools` (lib) generated 2 warnings (run `cargo fix --lib -p nini-tools` to apply 1 suggestion)
+   Compiling nini-cli v1.0.3 (/home/jin/nini/crates/nini-cli)
+    Finished `test` profile [unoptimized] target(s) in 0.76s
+     Running unittests src/lib.rs (target/debug/build/nini-cli/41e8d27264d35061/out/nini_cli-41e8d27264d35061)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/nini-cli/ba4d9734c614fb25/out/nini-ba4d9734c614fb25)
+
+running 8 tests
+test tool_registry::build_system_prompt_prompt_sections_sorted_alphabetically ... ok
+test tool_registry::tests::build_tools_registers_all_eight ... ok
+test tool_registry::tests::filter_tools_allow_list_filters_in ... ok
+test tool_registry::tests::filter_tools_combined_intersection ... ok
+test tool_registry::tests::filter_tools_deny_list_drops_named ... ok
+test tool_registry::tests::filter_tools_no_builtin_drops_only_builtins ... ok
+test tool_registry::tests::filter_tools_no_tools_drops_all ... ok
+test tool_registry::every_built_in_tool_has_system_prompt_contribution ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 100 filtered out; finished in 0.00s
+
+     Running tests/build_identity.rs (target/debug/build/nini-cli/b22eec1a2a79a15f/out/build_identity-b22eec1a2a79a15f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+     Running tests/clean_home.rs (target/debug/build/nini-cli/ef1dd7d39a5bff88/out/clean_home-ef1dd7d39a5bff88)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests/cli_e2e.rs (target/debug/build/nini-cli/9ee07af956598e04/out/cli_e2e-9ee07af956598e04)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.00s
+
+     Running tests/cli_flag_contract.rs (target/debug/build/nini-cli/b68e2834b0229445/out/cli_flag_contract-b68e2834b0229445)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 0.00s
+
+     Running tests/default_model.rs (target/debug/build/nini-cli/140a0a0351c24279/out/default_model-140a0a0351c24279)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running tests/failed_turn_producer.rs (target/debug/build/nini-cli/7713a1df8af4470f/out/failed_turn_producer-7713a1df8af4470f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running tests/fallback_key_rotation.rs (target/debug/build/nini-cli/feef69c4fba89d68/out/fallback_key_rotation-feef69c4fba89d68)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s
+
+     Running tests/info_skills_count.rs (target/debug/build/nini-cli/10d0aaee2d66cc60/out/info_skills_count-10d0aaee2d66cc60)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running tests/installer_failure.rs (target/debug/build/nini-cli/30ded548f01212de/out/installer_failure-30ded548f01212de)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests/installer_source.rs (target/debug/build/nini-cli/30c7657ba56f28c2/out/installer_source-30c7657ba56f28c2)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running tests/models_json_provider.rs (target/debug/build/nini-cli/d2c8a9823b7471b5/out/models_json_provider-d2c8a9823b7471b5)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+     Running tests/provider_config.rs (target/debug/build/nini-cli/dba8acba844f4e0e/out/provider_config-dba8acba844f4e0e)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.00s
+
+     Running tests/provider_registry.rs (target/debug/build/nini-cli/9e4dc446c702199d/out/provider_registry-9e4dc446c702199d)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+     Running tests/refusal_text.rs (target/debug/build/nini-cli/b7ad67c7276281f8/out/refusal_text-b7ad67c7276281f8)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running tests/session_at_startup.rs (target/debug/build/nini-cli/a5e5e950bba5eb47/out/session_at_startup-a5e5e950bba5eb47)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+
+     Running tests/stop_reason_producer.rs (target/debug/build/nini-cli/86f7374223eb965e/out/stop_reason_producer-86f7374223eb965e)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+

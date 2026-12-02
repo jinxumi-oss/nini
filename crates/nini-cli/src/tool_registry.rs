@@ -190,6 +190,7 @@ fn every_built_in_tool_has_system_prompt_contribution() {
                 std::path::Path::new("/tmp/proj"),
                 &tools_for_prompt,
                 "",
+                &[],
             )),
             &tools_for_prompt,
         )
@@ -213,6 +214,7 @@ fn build_system_prompt_prompt_sections_sorted_alphabetically() {
         std::path::Path::new("/tmp/proj"),
         &reg,
         "",
+        &[],
     );
     // 抽出 "## Tool usage guidelines" 后所有 "- name:" 行
     let guidelines_section = prompt

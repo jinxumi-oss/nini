@@ -10,7 +10,7 @@
 //!
 //! - **视觉模型**（`local-vision` / Qwen3-VL-4B）**只描述事实，不思考、不判断、
 //!   不做决策**。它是感知通道，输出视觉事实，传递给主模型。
-//! - **主模型**（`xfyun-maas` / spark-x2.6、spark-x2.6-4b）接收视觉事实，
+//! - **主模型**（`sapis` / mimo-v2.6-flash、`xfyun-maas` / spark-x2.6-4b）接收视觉事实，
 //!   负责**思考、判断、决策、下达下一步**。
 //!
 //! # 模型与岗位分配
@@ -18,13 +18,13 @@
 //! | 岗位 | 主模型 | 思考档位 | 视觉 |
 //! |---|---|---|---|
 //! | scout | spark-x2.6-4b | low | ✅ 必配（获取事实） |
-//! | planner | spark-x2.6 | medium | ❌ |
-//! | gate | spark-x2.6 | high | ❌ **明确不配** |
+//! | planner | mimo-v2.6-flash | medium | ❌ |
+//! | gate | mimo-v2.6-flash | high | ❌ **明确不配** |
 //! | worker | spark-x2.6-4b | medium | ⚙️ 按需 |
 //! | verifier | spark-x2.6-4b | medium | ✅ 必配（确认事实） |
-//! | auditor | spark-x2.6 | medium | ❌ |
+//! | auditor | mimo-v2.6-flash | medium | ❌ |
 //!
-//! 分配逻辑：`spark-x2.6`（强）管"想和判"，`spark-x2.6-4b`（轻）管"做和验"，
+//! 分配逻辑：`mimo-v2.6-flash`（强）管"想和判"，`spark-x2.6-4b`（轻）管"做和验"，
 //! 视觉管"看"。
 
 use crate::provider::ThinkingLevel;
@@ -79,7 +79,7 @@ pub struct RoleConfig {
     pub role: RoleKind,
     /// 主模型的 provider id（如 `xfyun-maas`）。
     pub provider: &'static str,
-    /// 主模型 id（如 `spark-x2.6`、`spark-x2.6-4b`）。
+    /// 主模型 id（如 `mimo-v2.6-flash`、`spark-x2.6-4b`）。
     pub model: &'static str,
     /// 思考档位。视觉模型本身不思考，这里指主模型的思考深度。
     pub thinking: ThinkingLevel,
@@ -96,13 +96,15 @@ pub struct RoleConfig {
     pub boundary: &'static str,
 }
 
-/// 讯飞星火 MaaS provider id（Anthropic 兼容端点）。
+/// 讯飞星火 MaaS provider id（Anthropic 兼容端点，轻量模型仍在用）。
 pub const PROVIDER_XFYUN: &str = "xfyun-maas";
 /// 本地视觉模型 provider id（llama.cpp OpenAI 兼容端点）。
 pub const PROVIDER_LOCAL_VISION: &str = "local-vision";
+/// SAPIS 聚合端点 provider id（在 `~/.nini/agent/models.json` 中声明）。
+pub const PROVIDER_SAPIS: &str = "sapis";
 
-/// 讯飞星火完整版模型（强推理，做"想和判"）。
-pub const MODEL_SPARK_X26: &str = "spark-x2.6";
+/// 强推理主模型：SAPIS 聚合端点的 mimo-v2.6-flash，做"想和判"。
+pub const MODEL_MIMO_V26_FLASH: &str = "mimo-v2.6-flash";
 /// 讯飞星火轻量版模型（做"做和验"）。
 pub const MODEL_SPARK_X26_4B: &str = "spark-x2.6-4b";
 /// 本地视觉模型（Qwen3-VL-4B，只描述事实）。
@@ -125,8 +127,8 @@ pub static ROLE_CONFIGS: &[RoleConfig] = &[
     // ─── planner：规划，不配视觉 ───
     RoleConfig {
         role: RoleKind::Planner,
-        provider: PROVIDER_XFYUN,
-        model: MODEL_SPARK_X26,
+        provider: PROVIDER_SAPIS,
+        model: MODEL_MIMO_V26_FLASH,
         thinking: ThinkingLevel::Medium,
         vision_enabled: false,
         vision_provider: None,
@@ -137,8 +139,8 @@ pub static ROLE_CONFIGS: &[RoleConfig] = &[
     // ─── gate：计划审查，明确不配视觉 ───
     RoleConfig {
         role: RoleKind::Gate,
-        provider: PROVIDER_XFYUN,
-        model: MODEL_SPARK_X26,
+        provider: PROVIDER_SAPIS,
+        model: MODEL_MIMO_V26_FLASH,
         thinking: ThinkingLevel::High,
         vision_enabled: false,
         vision_provider: None,
@@ -173,8 +175,8 @@ pub static ROLE_CONFIGS: &[RoleConfig] = &[
     // ─── auditor：深度审计，按需，不配视觉 ───
     RoleConfig {
         role: RoleKind::Auditor,
-        provider: PROVIDER_XFYUN,
-        model: MODEL_SPARK_X26,
+        provider: PROVIDER_SAPIS,
+        model: MODEL_MIMO_V26_FLASH,
         thinking: ThinkingLevel::Medium,
         vision_enabled: false,
         vision_provider: None,
@@ -252,12 +254,12 @@ mod tests {
 
     #[test]
     fn strong_model_for_judgment_roles() {
-        // 想和判的岗位（planner/gate/auditor）用强模型 spark-x2.6。
+        // 想和判的岗位（planner/gate/auditor）用强模型 mimo-v2.6-flash。
         for role in [RoleKind::Planner, RoleKind::Gate, RoleKind::Auditor] {
             let c = get(role).expect("配置存在");
             assert_eq!(
-                c.model, MODEL_SPARK_X26,
-                "岗位 {:?} 是判断岗，应配强模型 spark-x2.6",
+                c.model, MODEL_MIMO_V26_FLASH,
+                "岗位 {:?} 是判断岗，应配强模型 mimo-v2.6-flash",
                 role
             );
         }

@@ -41,7 +41,6 @@ const REFUSABLE: &[&str] = &[
     "--offline",
     "--no-themes",
     "--no-session",
-    "--no-context-files",
     "--no-extensions",
     "--no-prompt-templates",
     "--tui-mode",

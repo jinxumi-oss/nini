@@ -1,0 +1,255 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on build directory
+warning: unused imports: `ToolContext` and `ToolError`
+  --> crates/nini-core/src/agent.rs:10:19
+   |
+10 | use crate::tool::{ToolContext, ToolError, ToolOutput, ToolRegistry};
+   |                   ^^^^^^^^^^^  ^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `Deserialize` and `Serialize`
+  --> crates/nini-core/src/agent.rs:14:13
+   |
+14 | use serde::{Deserialize, Serialize};
+   |             ^^^^^^^^^^^  ^^^^^^^^^
+
+warning: unused imports: `AtomicBool` and `Ordering`
+  --> crates/nini-core/src/agent.rs:16:25
+   |
+16 | use std::sync::atomic::{AtomicBool, Ordering};
+   |                         ^^^^^^^^^^  ^^^^^^^^
+
+warning: unused import: `thiserror::Error`
+  --> crates/nini-core/src/agent.rs:18:5
+   |
+18 | use thiserror::Error;
+   |     ^^^^^^^^^^^^^^^^
+
+warning: unused import: `tokio::sync::Notify`
+  --> crates/nini-core/src/agent.rs:19:5
+   |
+19 | use tokio::sync::Notify;
+   |     ^^^^^^^^^^^^^^^^^^^
+
+warning: unused imports: `Request`, `StreamEvent`, and `ToolSpec`
+ --> crates/nini-core/src/agent/types.rs:8:57
+  |
+8 | use crate::provider::{Message, Provider, ProviderError, Request, StreamEvent, ToolSpec, Usage};
+  |                                                         ^^^^^^^  ^^^^^^^^^^^  ^^^^^^^^
+
+warning: unused import: `ToolRegistry`
+ --> crates/nini-core/src/agent/types.rs:9:55
+  |
+9 | use crate::tool::{ToolContext, ToolError, ToolOutput, ToolRegistry};
+  |                                                       ^^^^^^^^^^^^
+
+warning: unused import: `std::pin::Pin`
+  --> crates/nini-core/src/agent/types.rs:11:5
+   |
+11 | use std::pin::Pin;
+   |     ^^^^^^^^^^^^^
+
+warning: unused import: `Provider`
+ --> crates/nini-core/src/agent/types.rs:8:32
+  |
+8 | use crate::provider::{Message, Provider, ProviderError, Request, StreamEvent, ToolSpec, Usage};
+  |                                ^^^^^^^^
+
+warning: constant `MAX_TRACKED_CALLS` is never used
+  --> crates/nini-core/src/agent/types.rs:67:18
+   |
+67 | pub(crate) const MAX_TRACKED_CALLS: usize = 200;
+   |                  ^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `nini-core` (lib) generated 10 warnings (run `cargo fix --lib -p nini-core` to apply 8 suggestions)
+   Compiling nini-ai v1.0.3 (/home/jin/nini/crates/nini-ai)
+   Compiling nini-tools v1.0.3 (/home/jin/nini/crates/nini-tools)
+warning: unused variable: `ctx`
+   --> crates/nini-tools/src/moli_fetch.rs:172:42
+    |
+172 |     async fn execute(&self, args: Value, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
+    |                                          ^^^ help: if this is intentional, prefix it with an underscore: `_ctx`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `header_end` is never read
+   --> crates/nini-tools/src/moli_fetch.rs:291:26
+    |
+291 |     let mut header_end = None;
+    |                          ^^^^ this value is reassigned later and never used
+...
+309 |             header_end = Some(pos);
+    |             ---------------------- `header_end` is overwritten here before the previous value is read
+    |
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+   Compiling nini-tui v1.0.3 (/home/jin/nini/crates/nini-tui)
+warning: `nini-tools` (lib) generated 2 warnings (run `cargo fix --lib -p nini-tools` to apply 1 suggestion)
+   Compiling nini-cli v1.0.3 (/home/jin/nini/crates/nini-cli)
+    Finished `test` profile [unoptimized] target(s) in 6.28s
+     Running unittests src/main.rs (target/debug/build/nini-cli/ba4d9734c614fb25/out/nini-ba4d9734c614fb25)
+
+running 108 tests
+test app::print_mode_tool_tests::print_mode_carries_the_trust_gate_like_the_tui ... ok
+test app::print_mode_tool_tests::print_mode_honours_no_tools ... ok
+test app::print_mode_tool_tests::print_mode_honours_exclude_tools ... FAILED
+test app::print_mode_tool_tests::the_default_tool_config_excludes_nothing ... FAILED
+test app::queue_hook_tests::the_followup_hook_takes_the_followup_queue_only ... ok
+test app::queue_hook_tests::the_steering_hook_takes_the_steer_queue_only ... ok
+test app::trust_wiring_tests::a_missing_agent_directory_still_yields_working_tools ... FAILED
+test app::trust_wiring_tests::the_gate_follows_the_cli_filters ... FAILED
+test app::trust_wiring_tests::the_run_tools_carry_a_before_hook ... FAILED
+test app::cli_flag_wiring_tests::thinking_on_the_command_line_beats_the_settings_file ... ok
+test app::cli_flag_wiring_tests::append_system_prompt_reaches_the_run_config ... ok
+test app::cli_flag_wiring_tests::system_prompt_reaches_the_run_config ... ok
+test app::cli_flag_wiring_tests::skill_paths_override_automatic_discovery ... ok
+test cli_wiring_tests::an_unknown_tool_execution_mode_is_refused_with_the_legal_values ... ok
+test cli_wiring_tests::the_cli_table_and_the_settings_parser_agree ... ok
+test cli_wiring_tests::no_tool_execution_flag_means_no_override ... ok
+test cli_wiring_tests::no_retry_block_in_the_settings_file_means_the_defaults ... ok
+test app::cli_flag_wiring_tests::max_parallel_tools_on_the_command_line_beats_the_settings_file ... ok
+test cli_wiring_tests::a_settings_file_may_say_zero_explicitly ... ok
+test cli_wiring_tests::the_max_parallel_tools_flag_reaches_the_run_config ... ok
+test cli_wiring_tests::an_empty_or_half_filled_retry_block_falls_back_per_field ... ok
+test cli_wiring_tests::the_settings_file_retry_block_reaches_the_run_config ... ok
+test cli_wiring_tests::the_tool_execution_flag_reaches_the_app_config ... ok
+test cli_wiring_tests::the_tool_execution_flag_beats_the_settings_file ... ok
+test cli_wiring_tests::the_settings_file_retry_block_reaches_both_assembly_doors ... ok
+test cli_wiring_tests::the_settings_file_reaches_both_assembly_doors ... ok
+test cli_wiring_tests::the_tool_execution_flag_reaches_the_run_config ... ok
+test demo::entry_ceiling_tests::a_ceiling_in_the_config_survives_both_entries ... ok
+test demo::entry_ceiling_tests::the_demo_entry_carries_the_tool_execution_mode ... ok
+test demo::entry_ceiling_tests::the_demo_entry_carries_the_tool_concurrency_ceiling ... ok
+test demo::entry_ceiling_tests::the_print_entry_carries_the_tool_concurrency_ceiling ... ok
+test demo::print_wrap_tests::no_line_is_wider_than_the_terminal ... ok
+test demo::print_wrap_tests::the_text_survives_the_wrap ... ok
+test demo::tests::cli_entry_legacy_handles_real_entry ... ok
+test info::tests::run_info_doesnt_panic_in_empty_cwd ... ok
+test prompt_setup::tests::a_custom_prompt_still_gets_the_working_directory ... ok
+test prompt_setup::tests::a_custom_system_prompt_replaces_the_base_and_keeps_the_skills_block ... ok
+test prompt_setup::tests::a_thinking_level_from_the_command_line_reaches_the_config ... ok
+test prompt_setup::tests::an_append_system_prompt_adds_to_the_base ... ok
+test prompt_setup::tests::append_lands_after_the_custom_base ... ok
+test prompt_setup::tests::model_for_cfg_defaults_to_test_model ... ok
+test prompt_setup::tests::model_for_cfg_falls_back_to_provider ... ok
+test prompt_setup::tests::model_for_cfg_prefers_model_over_provider ... ok
+test prompt_setup::tests::system_prompt_appends_skills_prompt ... ok
+test prompt_setup::tests::system_prompt_includes_cwd ... ok
+test prompt_setup::tests::system_prompt_includes_identity_and_tools ... ok
+test prompt_setup::tests::system_prompt_includes_provider_model_thinking ... ok
+test provider_factory::tests::a_base_url_is_taken_literally_and_never_run_as_a_command ... ok
+test demo::entry_ceiling_tests::the_print_entry_carries_the_tool_execution_mode ... ok
+test provider_factory::tests::a_built_in_google_entry_in_the_file_can_still_be_built ... ok
+test provider_factory::tests::a_credential_in_the_file_is_resolved_like_pi_resolves_it ... ok
+test provider_factory::tests::a_credential_that_is_configured_but_unreadable_is_an_error ... ok
+test provider_factory::tests::a_fallback_base_url_is_trimmed ... ok
+test provider_factory::tests::a_missing_env_var_names_the_variable ... ok
+test provider_factory::tests::a_models_json_provider_wins_over_the_built_in_one ... ok
+test provider_factory::tests::a_models_json_provider_without_a_base_url_says_base_url_is_required ... ok
+test provider_factory::tests::a_models_json_provider_without_a_credential_says_no_api_key_found ... ok
+test provider_factory::tests::a_models_json_provider_without_an_api_says_no_api_specified ... ok
+test cli_wiring_tests::the_max_parallel_tools_flag_zero_means_no_ceiling ... ok
+test cli_wiring_tests::the_max_parallel_tools_flag_really_caps_the_concurrency ... ok
+test provider_factory::tests::an_empty_flag_is_an_error_not_a_silent_blank_bearer_token ... ok
+test cli_wiring_tests::the_two_ceilings_do_not_interfere ... ok
+test provider_factory::tests::an_unregistered_api_is_reported_the_way_pi_reports_it ... ok
+test app::max_tokens_tests::the_tui_run_config_takes_the_selected_model_max_tokens ... ok
+test app::p0_1_skills_tests::empty_project_yields_no_skills_block_and_no_panic ... ok
+test provider_factory::tests::headers_values_are_sent_verbatim_not_resolved ... ok
+test app::p0_1_skills_tests::no_skills_flag_suppresses_the_block ... ok
+test provider_factory::tests::parse_scripted_turns_empty_input ... ok
+test provider_factory::tests::parse_scripted_turns_mixed_turn ... ok
+test provider_factory::tests::parse_scripted_turns_stop_event ... ok
+test provider_factory::tests::parse_scripted_turns_text_event ... ok
+test provider_factory::tests::parse_scripted_turns_tool_call ... ok
+test provider_factory::tests::parse_scripted_turns_unknown_kind_returns_none ... ok
+test app::p0_1_skills_tests::skills_fix_preserves_the_working_directory_hint ... ok
+test app::p0_1_skills_tests::skills_visible_to_user_match_skills_in_prompt ... ok
+test app::p0_1_skills_tests::status_bar_count_and_prompt_contents_agree_under_both_flag_states ... ok
+test startup_ui::tests::a_missing_directory_is_a_first_run ... ok
+test startup_ui::tests::an_existing_directory_is_not ... ok
+test startup_ui::tests::an_overridden_location_gets_no_notice ... ok
+test startup_ui::tests::init_creates_it_and_the_predicate_flips ... ok
+test startup_ui::tests::init_on_an_existing_directory_succeeds ... ok
+test startup_ui::tests::init_twice_is_fine ... ok
+test startup_ui::tests::no_location_at_all_is_not_a_first_run ... ok
+test startup_ui::tests::no_notice_once_the_directory_exists ... ok
+test startup_ui::tests::the_notice_names_the_directory ... ok
+test tool_registry::build_system_prompt_prompt_sections_sorted_alphabetically ... ok
+test tool_registry::every_built_in_tool_has_system_prompt_contribution ... ok
+test tool_registry::tests::build_tools_registers_all_eight ... ok
+test tool_registry::tests::filter_tools_allow_list_filters_in ... ok
+test app::p0_1_skills_tests::tui_system_prompt_actually_contains_the_skills_block ... ok
+test tool_registry::tests::filter_tools_combined_intersection ... ok
+test tool_registry::tests::filter_tools_deny_list_drops_named ... ok
+test tool_registry::tests::filter_tools_no_builtin_drops_only_builtins ... ok
+test tool_registry::tests::filter_tools_no_tools_drops_all ... ok
+test app::provider_fallback_tests::a_provider_that_cannot_be_started_is_reported ... ok
+test app::provider_fallback_tests::a_provider_that_starts_reports_no_error ... ok
+test app::env_lock_is_one_lock_tests::the_two_env_guards_are_the_same_lock ... ok
+test demo::max_tokens_tests::the_assembled_config_takes_the_selected_model_max_tokens ... ok
+test provider_factory::tests::a_blank_env_var_is_an_error ... ok
+test provider_factory::tests::a_provider_the_file_does_not_declare_keeps_its_built_in_behaviour ... ok
+test provider_factory::tests::an_api_key_on_the_command_line_reaches_every_provider ... ok
+test provider_factory::tests::an_empty_flag_is_refused_rather_than_ignored ... ok
+test provider_factory::tests::env_var_is_used_when_no_flag_is_given ... ok
+test provider_factory::tests::explicit_api_key_wins_over_the_env_var ... ok
+test provider_factory::tests::openai_compat_keeps_the_message_it_has_always_had ... ok
+test provider_factory::tests::the_api_key_on_the_command_line_wins_over_the_file ... ok
+test provider_factory::tests::the_environment_variable_still_wins_over_the_default_host ... ok
+test provider_factory::tests::without_a_flag_it_still_names_the_right_variable ... ok
+
+failures:
+
+---- app::print_mode_tool_tests::print_mode_honours_exclude_tools stdout ----
+
+thread 'app::print_mode_tool_tests::print_mode_honours_exclude_tools' (570809) panicked at crates/nini-cli/src/app.rs:1538:9:
+assertion `left == right` failed
+  left: 7
+ right: 6
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- app::print_mode_tool_tests::the_default_tool_config_excludes_nothing stdout ----
+
+thread 'app::print_mode_tool_tests::the_default_tool_config_excludes_nothing' (570811) panicked at crates/nini-cli/src/app.rs:1568:9:
+assertion `left == right` failed
+  left: 8
+ right: 7
+
+---- app::trust_wiring_tests::a_missing_agent_directory_still_yields_working_tools stdout ----
+
+thread 'app::trust_wiring_tests::a_missing_agent_directory_still_yields_working_tools' (570816) panicked at crates/nini-cli/src/app.rs:1500:9:
+assertion `left == right` failed
+  left: 8
+ right: 7
+
+---- app::trust_wiring_tests::the_gate_follows_the_cli_filters stdout ----
+
+thread 'app::trust_wiring_tests::the_gate_follows_the_cli_filters' (570817) panicked at crates/nini-cli/src/app.rs:1482:9:
+assertion `left == right` failed: exclusions were not applied: ["find", "web_fetch", "edit", "read", "ls", "grep"]
+  left: 6
+ right: 5
+
+---- app::trust_wiring_tests::the_run_tools_carry_a_before_hook stdout ----
+
+thread 'app::trust_wiring_tests::the_run_tools_carry_a_before_hook' (570818) panicked at crates/nini-cli/src/app.rs:1465:9:
+assertion `left == right` failed: the seven built-ins should survive the filters
+  left: 8
+ right: 7
+
+
+failures:
+    app::print_mode_tool_tests::print_mode_honours_exclude_tools
+    app::print_mode_tool_tests::the_default_tool_config_excludes_nothing
+    app::trust_wiring_tests::a_missing_agent_directory_still_yields_working_tools
+    app::trust_wiring_tests::the_gate_follows_the_cli_filters
+    app::trust_wiring_tests::the_run_tools_carry_a_before_hook
+
+test result: FAILED. 103 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.33s
+
+error: test failed, to rerun pass `-p nini-cli --bin nini`

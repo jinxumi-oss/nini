@@ -347,7 +347,9 @@ impl ToolRegistry {
 
     /// List all registered tool specs (for the model).
     pub fn specs(&self) -> Vec<ToolSpec> {
-        self.tools.values().map(|t| t.spec()).collect()
+        let mut specs: Vec<ToolSpec> = self.tools.values().map(|t| t.spec()).collect();
+        specs.sort_by(|a, b| a.name.cmp(&b.name));
+        specs
     }
 
     /// List all registered tool names.
@@ -887,5 +889,26 @@ mod system_prompt_integration_tests {
             "expected stub snippet in: {out}"
         );
         assert!(out.contains("test-stub-guideline"));
+    }
+
+    #[test]
+    fn specs_are_sorted_by_name_deterministically() {
+        struct Named(&'static str);
+        #[async_trait::async_trait]
+        impl Tool for Named {
+            fn name(&self) -> &'static str { self.0 }
+            fn spec(&self) -> ToolSpec {
+                ToolSpec { name: self.0.into(), description: String::new(), input_schema: serde_json::json!({}) }
+            }
+            async fn execute(&self, _: Value, _: ToolContext) -> Result<ToolOutput, ToolError> { unreachable!() }
+        }
+        let mut reg = ToolRegistry::new();
+        reg.register_mut(Arc::new(Named("zeta")));
+        reg.register_mut(Arc::new(Named("alpha")));
+        reg.register_mut(Arc::new(Named("mid")));
+        let names: Vec<_> = reg.specs().into_iter().map(|s| s.name).collect();
+        assert_eq!(names, vec!["alpha", "mid", "zeta"]);
+        let names2: Vec<_> = reg.specs().into_iter().map(|s| s.name).collect();
+        assert_eq!(names, names2, "specs() must be deterministic across calls");
     }
 }

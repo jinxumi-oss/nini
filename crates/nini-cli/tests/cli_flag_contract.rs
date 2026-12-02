@@ -150,7 +150,7 @@ fn a_refused_flag_names_itself_and_its_own_reason() {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_nini"))
         .args([
             "--offline",
-            "--no-context-files",
+            "--no-themes",
             "--no-prompt-templates",
             "-p",
             "hi",
@@ -161,7 +161,7 @@ fn a_refused_flag_names_itself_and_its_own_reason() {
         .expect("nini runs");
     let stderr = String::from_utf8_lossy(&out.stderr);
 
-    for flag in ["--offline", "--no-context-files", "--no-prompt-templates"] {
+    for flag in ["--offline", "--no-themes", "--no-prompt-templates"] {
         assert!(
             stderr.contains(flag),
             "`{flag}` was accepted and dropped without ever being named. \
