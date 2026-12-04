@@ -195,6 +195,65 @@ impl From<std::io::Error> for ToolError {
     }
 }
 
+/// The parameter names a tool's schema advertises, for a repair hint.
+///
+/// Returns `(accepted, required)`, both sorted, both empty when the
+/// schema carries no `properties`.
+pub fn schema_parameters(spec: &ToolSpec) -> (Vec<String>, Vec<String>) {
+    let Some(props) = spec
+        .input_schema
+        .get("properties")
+        .and_then(|p| p.as_object())
+    else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut accepted: Vec<String> = props.keys().cloned().collect();
+    accepted.sort();
+    let mut required: Vec<String> = spec
+        .input_schema
+        .get("required")
+        .and_then(|r| r.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    required.sort();
+    (accepted, required)
+}
+
+/// Model-facing text for a tool failure.
+///
+/// v1.1: `invalid arguments` used to reach the model as the bare serde
+/// sentence — `invalid arguments: missing field `path``. The model cannot
+/// repair a call from that: it does not learn which parameters the tool
+/// accepts, so it guesses a spelling and the next call fails the same
+/// way. Naming the tool and listing its schema's parameters turns a blind
+/// retry into a repair.
+///
+/// Other error kinds keep their existing wording: they are about I/O,
+/// absence, timeouts, or permission, none of which a parameter list helps.
+pub fn tool_error_message(tool_name: &str, spec: &ToolSpec, err: &ToolError) -> String {
+    match err {
+        ToolError::InvalidArgs(msg) => {
+            let (accepted, required) = schema_parameters(spec);
+            if accepted.is_empty() {
+                return format!("{tool_name}: invalid arguments: {msg}");
+            }
+            let mut hint = format!(
+                "{tool_name}: invalid arguments: {msg}. Accepted parameters: {}",
+                accepted.join(", ")
+            );
+            if !required.is_empty() {
+                hint.push_str(&format!(" (required: {})", required.join(", ")));
+            }
+            hint
+        }
+        other => other.to_string(),
+    }
+}
+
 /// The `Tool` trait: implementors provide a name, spec, and async execute.
 ///
 /// v0.7 (M2) — extends the trait with optional `before()` / `after()`
@@ -355,6 +414,34 @@ impl ToolRegistry {
     /// List all registered tool names.
     pub fn names(&self) -> Vec<String> {
         self.tools.keys().cloned().collect()
+    }
+
+    /// 返回只保留指定工具的新注册表（原注册表不变）。
+    ///
+    /// v0.17：岗位工具集隔离用——scout 只有取证工具，拿不到写/执行工具，
+    /// 结构性保证「不执行变更」的边界，而不是靠提示词自觉。
+    pub fn only(&self, names: &[&str]) -> ToolRegistry {
+        let mut out = ToolRegistry::new();
+        for tool in self.tools() {
+            if names.contains(&tool.name()) {
+                out.register_mut(tool);
+            }
+        }
+        out
+    }
+
+    /// 返回剔除指定工具后的新注册表（原注册表不变）。
+    ///
+    /// v0.17：岗位边界落地用——未配视觉的岗位（gate/planner/auditor）
+    /// 结构性拿不到 `vision` 工具，而不是靠提示词自觉。
+    pub fn without(&self, name: &str) -> ToolRegistry {
+        let mut out = ToolRegistry::new();
+        for tool in self.tools() {
+            if tool.name() != name {
+                out.register_mut(tool);
+            }
+        }
+        out
     }
 }
 
@@ -584,6 +671,49 @@ pub fn build_system_prompt_with_contributions(
     all_guidelines.push("Be concise in your responses".to_string());
     all_guidelines.push("Show file paths clearly when working with files".to_string());
 
+    // ── 决策规则：工具调用准确性（v1.2，实测基线 90%，目标 ≥99%）──────────────
+    //
+    // 基线取证：唯一失败模式是**终止判断**——任务明确要求「直接回答、不要调用
+    // 工具」时模型仍调用了 bash。小模型需要显式的决策规则，而不是靠暗示猜测。
+    //
+    // v1.2.1 反转：上一版「能凭知识答就直答」把模型调得太保守——真实对话里
+    // 任务不提工具名，模型就默认凭知识答、不主动调用，自动化受阻。现拆成两条
+    // 平衡规则：**环境相关必须调工具核实**，**仅纯知识题才直答**，疑则核实。
+    all_guidelines.push(
+        "Whenever a task touches the working directory, files, directories, commands, or any current state, call a tool to get the real information — never answer from memory or guess, because your knowledge of file contents, directory structure, or command output may be outdated or wrong"
+            .to_string(),
+    );
+    all_guidelines.push(
+        "Answer directly in text without calling any tool only when the question is purely general knowledge, a concept, or arithmetic that involves nothing in the environment — when in doubt whether a tool is needed, call the tool and verify"
+            .to_string(),
+    );
+    all_guidelines.push(
+        "Pick the most specific tool for the job: bash for running commands, read for viewing file contents, write for creating or overwriting a file, edit for replacing specific text in a file, ls for listing a directory, find for searching files by name, grep for searching file contents"
+            .to_string(),
+    );
+    // 选择纪律：bash 的 snippet 写着 "ls, grep, find, etc."，小模型会习得
+    // 「bash 万能」而用 cat/head 代替 read。显式划清边界（实测基线暴露）。
+    all_guidelines.push(
+        "Never use bash for file operations a dedicated tool covers: use read instead of cat/head/tail — read's limit parameter reads the first N lines and its offset parameter starts at a line — ls instead of listing via bash, find and grep instead of their shell equivalents — reserve bash for commands and scripts"
+            .to_string(),
+    );
+    all_guidelines.push(
+        "Task-pattern mapping — follow it exactly: finding a file by name → find with name and path; reading the first N lines or the start of a file → read with limit=N (never bash head); replacing given text in a file → edit directly with the given oldText and newText (no prior read needed; read first only if oldText was not given); searching file contents → grep; listing directory entries → ls; the current working directory → bash pwd"
+            .to_string(),
+    );
+    // 主动调用实测：问「文件是否存在 + 读内容」时模型用 ls -la 做存在性检查。
+    // read 一次调用即可兼顾（文件不存在时 read 报错即告知），更省且符合映射。
+    all_guidelines.push(
+        "When a task asks whether a file exists and/or to read its contents, call read directly — a read that errors tells you the file is missing, so one call covers both; do not use ls or bash for a simple existence-plus-contents check"
+            .to_string(),
+    );
+    // 功能级基线暴露：模型执行工具后产出空回答（finish_reason=length/stop 但
+    // content 为空）。显式要求工具结果后必须给出文本回答。
+    all_guidelines.push(
+        "After a tool result comes back, always reply with a clear text answer that summarizes what was found or done — never reply with empty content"
+            .to_string(),
+    );
+
     // ── Prevention: anti-loop strategy guidelines ────────────────────────
     //
     // Derived from real-session forensics (two incidents, see the analysis
@@ -634,6 +764,65 @@ pub fn build_system_prompt_with_contributions(
         out.push_str(&format!("- {g}\n"));
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod error_message_tests {
+    //! v1.1：工具失败要能被**修**而不只是被看到。
+    //! `invalid arguments` 以前只有 serde 的那句「缺字段」，模型
+    //! 不知道该传哪些参数，于是一直猜。
+    use super::*;
+
+    fn spec() -> ToolSpec {
+        ToolSpec {
+            name: "read".into(),
+            description: "d".into(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "offset": {"type": "number"},
+                    "limit": {"type": "number"}
+                },
+                "required": ["path"]
+            }),
+        }
+    }
+
+    #[test]
+    fn invalid_args_names_the_tool_and_its_parameters() {
+        let msg = tool_error_message(
+            "read",
+            &spec(),
+            &ToolError::InvalidArgs("missing field `path`".into()),
+        );
+        assert!(
+            msg.starts_with("read: invalid arguments: missing field `path`"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("Accepted parameters: limit, offset, path"),
+            "{msg}"
+        );
+        assert!(msg.contains("(required: path)"), "{msg}");
+    }
+
+    #[test]
+    fn invalid_args_without_a_schema_still_names_the_tool() {
+        let bare = ToolSpec {
+            name: "x".into(),
+            description: "d".into(),
+            input_schema: serde_json::json!({}),
+        };
+        let msg = tool_error_message("x", &bare, &ToolError::InvalidArgs("bad".into()));
+        assert_eq!(msg, "x: invalid arguments: bad");
+    }
+
+    #[test]
+    fn other_error_kinds_keep_their_wording() {
+        let msg = tool_error_message("bash", &spec(), &ToolError::Timeout(1200));
+        assert_eq!(msg, "execution timed out after 1200 ms");
+    }
 }
 
 #[cfg(test)]
@@ -896,11 +1085,19 @@ mod system_prompt_integration_tests {
         struct Named(&'static str);
         #[async_trait::async_trait]
         impl Tool for Named {
-            fn name(&self) -> &'static str { self.0 }
-            fn spec(&self) -> ToolSpec {
-                ToolSpec { name: self.0.into(), description: String::new(), input_schema: serde_json::json!({}) }
+            fn name(&self) -> &'static str {
+                self.0
             }
-            async fn execute(&self, _: Value, _: ToolContext) -> Result<ToolOutput, ToolError> { unreachable!() }
+            fn spec(&self) -> ToolSpec {
+                ToolSpec {
+                    name: self.0.into(),
+                    description: String::new(),
+                    input_schema: serde_json::json!({}),
+                }
+            }
+            async fn execute(&self, _: Value, _: ToolContext) -> Result<ToolOutput, ToolError> {
+                unreachable!()
+            }
         }
         let mut reg = ToolRegistry::new();
         reg.register_mut(Arc::new(Named("zeta")));
