@@ -138,10 +138,12 @@ const STDERR_WHITELIST: &[(&str, usize, &str)] = &[
     // all and a whitelist entry for it would be a stale exemption.
     (
         "crates/nini-cli/src/app.rs",
-        18,
+        19,
         "the TUI host: startup diagnostics (the header line and the block \
          itself — the skills that lost a name collision and the ones that \
          could not be loaded, formatted by nini-tui's `format_diagnostics`), \
+         the role-provider construction-failure fallback notice (a role's \
+         provider that cannot be built falls back to the shared provider), \
          the no-TTY usage text (printed before the TUI starts), the agent \
          stream error — which the guard turns into a transcript notice \
          while the TUI runs, and the context-file read errors reported at \
