@@ -116,6 +116,15 @@ pub fn detect_compat(provider_id: &str, base_url: &str) -> openai::OpenAiCompat 
         || is_ant_ling
         || is_zai;
 
+    // v0.17：llama.cpp 本地端点在 reasoning=Off 时必须显式下发模板变量
+    // `chat_template_kwargs: {enable_thinking: false}`，否则模型默认开思考
+    // （思考模式下格式遵循力崩坏）。仅本机端点置 true，避免污染云端端点。
+    // 检测放在此处（而非只在 provider_factory 构造点），让直接消费本函数结果
+    // 的薄壳路径（build_thin_shell）也能拿到，闭合此前的缺口。
+    let is_local = base.starts_with("http://127.0.0.1")
+        || base.starts_with("http://localhost")
+        || base.starts_with("http://[::1]");
+
     openai::OpenAiCompat {
         max_tokens_field: if use_max_tokens {
             openai::MaxTokensField::MaxTokens
@@ -123,10 +132,7 @@ pub fn detect_compat(provider_id: &str, base_url: &str) -> openai::OpenAiCompat 
             openai::MaxTokensField::MaxCompletionTokens
         },
         supports_store: !is_non_standard,
-        // v0.17 在途字段（openai.rs 已声明，本构造点此前漏跟导致编译不过）。
-        // 保守补全为 false：不下发 chat_template_kwargs，线行为不变；
-        // 本地端点检测逻辑由该在途改动的所有者补全。
-        emit_thinking_off_kwargs: false,
+        emit_thinking_off_kwargs: is_local,
     }
 }
 

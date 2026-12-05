@@ -409,6 +409,30 @@ fn detect_compat_leaves_an_unknown_endpoint_alone() {
     assert!(compat.supports_store);
 }
 
+/// v0.17：llama.cpp 本地端点需 `emit_thinking_off_kwargs=true`（reasoning=Off 时
+/// 下发 `chat_template_kwargs: {enable_thinking: false}`），云端端点保持 false。
+/// 该检测落在 `detect_compat` 本身，使直接消费其结果的薄壳路径（build_thin_shell）
+/// 也能拿到，闭合此前只覆盖 models.json 路径的缺口。
+#[test]
+fn detect_compat_marks_local_endpoints_for_thinking_off() {
+    for base in [
+        "http://127.0.0.1:8126/v1",
+        "http://localhost:8126/v1",
+        "http://[::1]:8126/v1",
+    ] {
+        let compat = detect_compat("my-gateway", base);
+        assert!(
+            compat.emit_thinking_off_kwargs,
+            "本地端点 {base} 应开启 thinking-off kwargs"
+        );
+    }
+    let cloud = detect_compat("openrouter", "https://openrouter.ai/api/v1");
+    assert!(
+        !cloud.emit_thinking_off_kwargs,
+        "云端端点不应开启 thinking-off kwargs"
+    );
+}
+
 /// Pi 的 `isNonStandard` 里还有几个 nini 表上的 provider，一并锁住。
 #[test]
 fn detect_compat_matches_pi_for_the_other_non_standard_providers() {
