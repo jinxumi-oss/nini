@@ -1693,6 +1693,20 @@ pub fn lock_session(
     session.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The model a session was last run with.
+///
+/// The **last** `model_change` entry wins: the entries are an append-only
+/// log, and the newest one is the model the session was on when it stopped.
+/// Empty ids are skipped (a damaged entry must not blank the model).
+fn last_model_change(entries: &[nini_core::SessionEntry]) -> Option<String> {
+    entries.iter().rev().find_map(|entry| match entry {
+        nini_core::SessionEntry::ModelChange(change) if !change.model_id.is_empty() => {
+            Some(change.model_id.clone())
+        }
+        _ => None,
+    })
+}
+
 /// Active session + cwd/git-branch metadata shown in the status bar.
 #[derive(Debug)]
 pub struct SessionState {
@@ -1900,6 +1914,9 @@ pub struct MouseClickRecord {
 #[derive(Clone, Default)]
 pub struct WorkflowContext {
     pub provider: Option<Arc<dyn nini_core::provider::Provider>>,
+    /// 按岗位的 provider（v0.17 接线：调研/规划/验收走本地 8126，编码岗走本地 8793）。
+    /// None 表示未配置，`spawn_workflow` 回落到共享 `provider`（旧行为）。
+    pub role_providers: Option<nini_core::workflow::RoleProviders>,
     pub tools: nini_core::tool::ToolRegistry,
 }
 
@@ -1907,6 +1924,7 @@ impl std::fmt::Debug for WorkflowContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WorkflowContext")
             .field("provider", &self.provider.as_ref().map(|p| p.name()))
+            .field("role_providers", &self.role_providers.as_ref().map(|_| "configured"))
             .finish_non_exhaustive()
     }
 }
@@ -2749,9 +2767,38 @@ impl AppState {
         // knows what was lost on the way in.
         self.session_state.skipped_lines_on_load = session.skipped_lines;
         self.session_state.session_id = Some(session.header.id.clone());
+        // v1.2 (/resume 准确性): the counters describe **the session they
+        // were accumulated in**. Leaving them alone made a resumed session
+        // open with the previous conversation's input/output token counts in
+        // the status bar — numbers about a different file.
+        self.run_state.tokens = Default::default();
+        // v1.2 (/resume 准确性): the model a session was last run with is
+        // recorded in it (`model_change`). Resume used to ignore the entry,
+        // so a session that used model X continued on whatever model the
+        // process happened to start with — the status bar and the wire
+        // disagreed with the session. `set_model` is deliberately not used:
+        // it writes a *new* `model_change` entry, and resuming is not a
+        // model change.
+        let restored = if self.provider_fallback_reason.is_none() {
+            last_model_change(&session.entries)
+        } else {
+            None
+        };
         self.session_state.session = Some(Arc::new(StdMutex::new(session)));
         self.session_state.session_path = Some(path);
         self.transcript_from_context();
+        // Say it **after** the transcript was rebuilt (that rebuild replaces
+        // the line list, so anything pushed before it would be gone). A
+        // silent model switch is the kind of state change the user only
+        // notices when the bill or the answer style changes.
+        if let Some(model) = restored {
+            if model != self.model_state.model {
+                self.model_state.model = model;
+                self.refresh_context_window();
+                let model = self.model_state.model.clone();
+                self.push_notice(format!("(session model: {model})"));
+            }
+        }
         Ok(())
     }
 
@@ -3422,8 +3469,76 @@ impl AppState {
                 "still on the scripted fixture provider ({reason}); no model \
                  will answer until the provider is fixed"
             ));
+        } else {
+            self.record_model_change();
         }
         self.refresh_context_window();
+    }
+
+    /// Write the current model into the session as a `model_change` entry.
+    ///
+    /// Pi records these so a resumed session comes back on the model it was
+    /// running (`session-manager.ts#appendModelChange`), and nini's `/resume`
+    /// reads them now — but nini itself never wrote one: the entry type
+    /// existed, the tree view rendered it, and no code path produced it, so
+    /// every nini session was silent about its model.
+    ///
+    /// Skips the write when the last entry already names this model: `/model`
+    /// typed twice is not two model changes.
+    fn record_model_change(&mut self) {
+        let Some(arc) = self.session_state.session.as_ref().cloned() else {
+            return;
+        };
+        let model = self.model_state.model.clone();
+        if model.is_empty() || model == "no model" {
+            return;
+        }
+        let provider = self.model_state.provider.clone().unwrap_or_default();
+        let mut guard = lock_session(&arc);
+        if last_model_change(&guard.entries).as_deref() == Some(model.as_str()) {
+            return;
+        }
+        guard.append_chained(nini_core::SessionEntry::ModelChange(
+            nini_core::entries::ModelChangeEntry {
+                id: format!("mc_{}", uuid::Uuid::new_v4()),
+                // `append_chained` sets the parent to the session's leaf.
+                parent_id: None,
+                timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                provider,
+                model_id: model,
+            },
+        ));
+        drop(guard);
+        self.session_flush();
+    }
+
+    /// Put a rename into the live session, for the session the app has open.
+    ///
+    /// The picker appends a `session_info` line to the file directly, which
+    /// is correct for a session nobody has open — and wrong for the open
+    /// one: every flush rewrites the file from the in-memory session, so the
+    /// appended line was erased by the next turn. Measured on the v1.2 tree:
+    /// rename → send a message → the new name is gone from the file.
+    pub fn session_apply_rename(&mut self, path: &std::path::Path, name: &str) {
+        if self.session_state.session_path.as_deref() != Some(path) {
+            return;
+        }
+        let Some(arc) = self.session_state.session.as_ref().cloned() else {
+            return;
+        };
+        {
+            let mut guard = lock_session(&arc);
+            guard.append_chained(nini_core::SessionEntry::SessionInfo(
+                nini_core::entries::SessionInfoEntry {
+                    id: format!("si_{}", uuid::Uuid::new_v4()),
+                    parent_id: None,
+                    timestamp: chrono::Utc::now()
+                        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                    name: name.to_string(),
+                },
+            ));
+        }
+        self.session_flush();
     }
 
     /// Compact the session for real, and refresh the transcript to match.
