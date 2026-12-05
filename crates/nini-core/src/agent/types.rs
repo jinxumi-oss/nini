@@ -230,6 +230,14 @@ pub enum AgentError {
     /// 历史保留，用户可再发一条消息继续。
     #[error("the response was truncated {attempts} times in a row (output token limit) and produced no tool call; the task is unfinished — the history is kept, so send another message to continue")]
     RepeatedTruncation { attempts: usize },
+    /// v1.2（停滞守卫）：连续 `turns` 轮工具结果没有带来新信息，且模型在
+    /// 复读同一意图——同一个失败方法换措辞重发。
+    ///
+    /// 与 `RunawayGuard` 的区别：后者是「跑了很多轮」的兜底（20000 轮，
+    /// 那时用户早已手动中断）；这里是**已确认在空转**：没有新信息、没有新意图。
+    /// 历史保留，用户可再发一条消息换一路。
+    #[error("stalled: {turns} turns in a row returned no new tool output while repeating the same intent — the history is kept; send another message with a different approach, or unblock the tool that keeps failing")]
+    Stalled { turns: usize },
     #[error("invalid state: {0}")]
     InvalidState(String),
 }

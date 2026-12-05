@@ -123,6 +123,10 @@ pub fn detect_compat(provider_id: &str, base_url: &str) -> openai::OpenAiCompat 
             openai::MaxTokensField::MaxCompletionTokens
         },
         supports_store: !is_non_standard,
+        // v0.17 在途字段（openai.rs 已声明，本构造点此前漏跟导致编译不过）。
+        // 保守补全为 false：不下发 chat_template_kwargs，线行为不变；
+        // 本地端点检测逻辑由该在途改动的所有者补全。
+        emit_thinking_off_kwargs: false,
     }
 }
 

@@ -345,17 +345,29 @@ fn build_session(cwd: &PathBuf, context: &AcpContext) -> Result<AcpSession> {
     let settings = load_settings(cwd);
     let skills = load_skills(cwd);
     let skills_prompt = format_skills_for_prompt(&skills.skills);
-    let tools = app::build_run_tools(&context.tool_cfg, cwd);
+    let mut tools = app::build_run_tools(&context.tool_cfg, cwd);
     let (context_files, _diag, cerr) =
         app::load_context_files_for_run(cwd, context.tool_cfg.trusted, &context.tool_cfg);
     for err in &cerr {
         eprintln!("[nini] context file: {err}");
     }
     let system = prompt_setup::settings_to_system_prompt(
-        &settings, cwd, &tools, &skills_prompt, &context_files,
+        &settings,
+        cwd,
+        &tools,
+        &skills_prompt,
+        &context_files,
     );
     let config =
         crate::demo::print_run_config(&context.tool_cfg, &settings, &context.model, system);
+    // v1.1: the ACP door gets `task` too, otherwise an Orca session is less
+    // capable than a terminal one on the same machine.
+    crate::subagent::install(
+        &mut tools,
+        &context.tool_cfg,
+        context.provider.clone(),
+        &config,
+    );
     let agent = Agent::new(context.provider.clone(), tools, config);
     Ok(AcpSession {
         agent: Arc::new(tokio::sync::Mutex::new(agent)),

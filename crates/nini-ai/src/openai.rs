@@ -758,6 +758,10 @@ pub struct OpenAiCompat {
     pub max_tokens_field: MaxTokensField,
     /// Whether `store: false` may be sent at all.
     pub supports_store: bool,
+    /// v0.17：llama.cpp 本地端点的关思考机制是 `chat_template_kwargs:
+    /// {enable_thinking: false}`，通用的 `reasoning_effort` 字段被 llama.cpp
+    /// 忽略。仅当 base URL 是本机端点时置 true，避免污染云端端点。
+    pub emit_thinking_off_kwargs: bool,
 }
 
 impl Default for OpenAiCompat {
@@ -767,6 +771,7 @@ impl Default for OpenAiCompat {
         Self {
             max_tokens_field: MaxTokensField::MaxCompletionTokens,
             supports_store: true,
+            emit_thinking_off_kwargs: false,
         }
     }
 }
@@ -781,6 +786,7 @@ impl OpenAiCompat {
         Self {
             max_tokens_field: MaxTokensField::MaxTokens,
             supports_store: false,
+            emit_thinking_off_kwargs: false,
         }
     }
 }
@@ -826,6 +832,17 @@ struct OpenAiRequest<'a> {
     /// `google`, `cohere`, `deepseek`).
     #[serde(skip_serializing_if = "Option::is_none", rename = "reasoning_effort")]
     reasoning_effort: Option<&'static str>,
+    /// v0.17：llama.cpp 本地端点专用——关思考必须走模板变量
+    /// `enable_thinking=false`，`reasoning_effort` 对 llama.cpp 无效。
+    /// 仅本地端点且 reasoning=Off 时填充。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_template_kwargs: Option<ChatTemplateKwargs>,
+}
+
+/// llama.cpp 聊天模板的思考控制变量。
+#[derive(Debug, Serialize)]
+struct ChatTemplateKwargs {
+    enable_thinking: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -1066,6 +1083,15 @@ impl<'a> OpenAiRequest<'a> {
             // v0.10 (R1f) — `off` is expressed as omission, per Pi
             // (`openai-completions.ts:626`).
             reasoning_effort: req.reasoning.filter(|l| l.is_on()).map(|l| l.as_str()),
+            // v0.17：本地 llama.cpp 端点在 reasoning=Off 时必须显式下发
+            // 模板变量，否则模型默认开思考（思考模式下格式遵循力崩坏）。
+            chat_template_kwargs: if compat.emit_thinking_off_kwargs
+                && req.reasoning == Some(ThinkingLevel::Off)
+            {
+                Some(ChatTemplateKwargs { enable_thinking: false })
+            } else {
+                None
+            },
         })
     }
 }

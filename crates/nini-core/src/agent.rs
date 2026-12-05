@@ -530,14 +530,45 @@ struct OverflowRecovery {
 ///
 /// Bounded: only the last `MAX_TRACKED_CALLS` tool calls are remembered so
 /// memory stays flat on long runs.
+///
+/// Prevention 2（v1.2 停滞守卫）复用同一条记录路径，但**不看参数**：
+/// 事故里模型把同一个失败方法换措辞重发，`args` 每次不同，上面的
+/// 三元组永不相等 → 三元组检测对这类循环完全无感知。`content_seen`
+/// 只记「结果内容出现过没有」，于是与措辞无关地问出一句话：
+/// **这一轮有没有带来新信息**。判定与升级见 [`Agent::note_turn_progress`]。
 #[derive(Debug, Default)]
 pub(crate) struct ToolRepeatTracker {
     /// (tool_name, normalized_args, result_content) → count, in insertion
     /// order; trimmed to [`MAX_TRACKED_CALLS`].
     seen: std::collections::VecDeque<(String, String, String, u32)>,
+    /// 结果内容（忽略工具与参数）→ 本次运行是否已见过；trimmed 同上限。
+    content_seen: std::collections::VecDeque<std::collections::HashSet<(char, char)>>,
 }
 
 impl ToolRepeatTracker {
+    /// 记录一条结果内容，返回它在本次运行里是否为**新信息**。
+    ///
+    /// 与 [`ToolRepeatTracker::record`] 的区别：忽略工具名与参数。
+    /// 换措辞重写的脚本、换了工具却吐出同一段报错，在这里都算「旧信息」。
+    /// **相似而不是全等**：事故里同一个失败在两次运行之间会带上不同的
+    /// 时间戳/路径/偏移量，逐字比较会把它们当新信息（于是守卫永不触发），
+    /// 而 `[repeat: N]` 用的正是逐字比较。与任一历史内容相似度 ≥
+    /// [`STALL_CONTENT_SIMILARITY`] 即视为「见过」。
+    ///
+    /// 与**全部历史**比而不是只与上一轮比：两个失败输出 A/B 交替重发时，
+    /// 只比上一轮会永远判「有新信息」。
+    fn content_is_new(&mut self, content: &str) -> bool {
+        let current = char_bigrams(content);
+        let is_new = !self
+            .content_seen
+            .iter()
+            .any(|prev| jaccard(&current, prev) >= STALL_CONTENT_SIMILARITY);
+        self.content_seen.push_back(current);
+        while self.content_seen.len() > MAX_SEEN_CONTENTS {
+            self.content_seen.pop_front();
+        }
+        is_new
+    }
     /// Record a completed tool result. Returns the repeat count for this
     /// identical (tool, args, content) triple — `1` means first occurrence
     /// (no marker needed), `>1` means the result repeats and should carry
@@ -568,6 +599,54 @@ impl ToolRepeatTracker {
     }
 }
 
+/// v1.2（停滞守卫）：一段文本里相邻两个字符（字母/数字/汉字）组成的集合。
+///
+/// 中英文共用同一套判定：CJK 没有空格，分词器在这里不可用且会引入依赖。
+/// 只保留 `char::is_alphanumeric()` 的字符（Unicode 字母与数字，含汉字），
+/// 丢掉空白、标点与大小写差异——这些恰好是模型「换个措辞」时改得最多的部分。
+///
+/// 单字符文本没有 bigram，会被误判成「什么都没说」——用 `(c, c)` 兜住，
+/// 使「有字」与「无字」的判定不受长度影响。长度截到
+/// [`MAX_SIMILARITY_CHARS`]，让长输出（几 MB 的反汇编/日志）也有固定代价。
+fn char_bigrams(s: &str) -> std::collections::HashSet<(char, char)> {
+    let chars: Vec<char> = s
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .take(MAX_SIMILARITY_CHARS)
+        .collect();
+    if chars.len() == 1 {
+        let mut only = std::collections::HashSet::new();
+        only.insert((chars[0], chars[0]));
+        return only;
+    }
+    chars.windows(2).map(|w| (w[0], w[1])).collect()
+}
+
+/// Jaccard 系数：`|A∩B| / |A∪B|`。两边都空 → `1.0`（空与空算同一件事：
+/// 对文本是「两轮都没说话」，对结果是「两轮都没输出」）。
+fn jaccard(
+    a: &std::collections::HashSet<(char, char)>,
+    b: &std::collections::HashSet<(char, char)>,
+) -> f64 {
+    if a.is_empty() && b.is_empty() {
+        return 1.0;
+    }
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let shared = a.intersection(b).count() as f64;
+    let union = a.union(b).count() as f64;
+    shared / union
+}
+
+/// v1.2（停滞守卫）：两段 assistant 文本有多相似。
+///
+/// 两段都无文本（模型只发工具调用）→ `1.0`：无话而重复同一动作就是复读。
+fn intent_similarity(a: &str, b: &str) -> f64 {
+    jaccard(&char_bigrams(a), &char_bigrams(b))
+}
+
 pub const MAX_TOOL_ITERATIONS: usize = 0;
 
 /// Backstop for an uncapped run: turns after which the agent gives up
@@ -589,6 +668,62 @@ pub const RUNAWAY_TURN_BACKSTOP: usize = 20_000;
 /// 兜住「模型每次都截断」这种真正的死局：超过它就结束运行并汇报，
 /// 而不是永远烧输出预算。
 pub const MAX_CONSECUTIVE_TRUNCATIONS: usize = 5;
+
+/// v1.2（停滞守卫）：连续「无新信息 + 意图复读」的轮数达到此值时，
+/// 把一条干预消息注入模型的决定输入。
+///
+/// 取值依据：事故现场连续十几轮同形（用户会话）。3 轮是一个短到能
+/// 及时止损、又长到不会把「两次失败后自己换了方法」误判成停滞的界。
+pub const STALL_INTERVENTION_TURNS: usize = 3;
+
+/// v1.2（停滞守卫）：连续停滞轮数超过此值时结束运行并汇报。
+///
+/// 与 [`MAX_CONSECUTIVE_TRUNCATIONS`] 同一处置口径：真正的死局要结束
+/// 并说清原因（历史保留、可再发一条消息继续），而不是烧到
+/// [`RUNAWAY_TURN_BACKSTOP`]（20000 轮）或等用户按 Esc。
+pub const MAX_STALLED_TURNS: usize = 6;
+
+/// v1.2（停滞守卫）：判定「结果内容是否同一段输出」的相似度阈值。
+///
+/// 比文本阈值（[`STALL_INTENT_SIMILARITY`]）高：同一份输出换时间戳/路径
+/// 时接近 1.0，而两条**不同**的报错常常共享大量措辞。取高值只认定
+/// 「几乎是同一段输出」，把「换了个错」留给真实的排查进展。
+const STALL_CONTENT_SIMILARITY: f64 = 0.85;
+
+/// v1.2（停滞守卫）：结果内容相似度比较保留的历史条数上限。
+/// 内存有界（每条是一个 char-bigram 集合，长度受 `MAX_SIMILARITY_CHARS` 限制）。
+const MAX_SEEN_CONTENTS: usize = 50;
+
+/// v1.2（停滞守卫）：参与相似度计算的字符数上限。
+///
+/// 反汇编/日志动辄几 MB，全量建 bigram 既慢又费内存。截断不改变结论：
+/// 「是不是同一段输出」在开头几千个字符里就已经确定。
+const MAX_SIMILARITY_CHARS: usize = 4000;
+
+/// v1.2（停滞守卫）：两轮 assistant 文本的 char-bigram Jaccard 相似度
+/// 达到此值，视为「在复读同一个意图」。
+///
+/// 用 bigram 而非分词：中英文共用一套判定，且不需要词典或新依赖。
+/// 阈值取自实测：同一意图换措辞（「停止循环，直接执行脚本…」/「停止
+/// 循环。直接执行。…」）≈0.8；不同任务的自然衔接（「现在看下一个
+/// 函数」）≈0.1–0.3。0.7 落在两簇之间。
+const STALL_INTENT_SIMILARITY: f64 = 0.7;
+
+/// v1.2（停滞守卫）：干预消息。英文，与系统提示词同语言（
+/// `crates/nini-cli/src/prompt_setup.rs:70`）。
+///
+/// 三段要求的顺序不是修辞：先说清事实（中断复读惯性），再要求
+/// 换实质不同的方法，最后给出「确实没有别的方法」时的合法出口——
+/// 否则模型只会换个措辞再试一次。
+const STALL_NOTICE: &str = "[STALL — NO NEW INFORMATION]\n\n\
+The last {turns} turns returned tool output that was already in your context, or returned nothing but errors, \
+while your stated intent stayed the same. Re-running the same approach in new words is not progress.\n\n\
+Do not repeat it. Do exactly one of these:\n\
+1. State the approach that keeps failing and the exact error that blocks it.\n\
+2. Take a materially different route — a different tool, a different layer of evidence, or a decision that does not need the blocked path.\n\
+3. If no different route exists, stop now and report what you found, what blocked you, and what you need from the user.\n\n\
+If this repeats, the run will be stopped.";
+
 pub const DEFAULT_MAX_RETRIES: u32 = 3;
 
 /// Default base delay between retry attempts. Doubled each attempt.
@@ -717,6 +852,29 @@ pub struct Agent {
     hooks: Arc<dyn crate::agent_hooks::AgentLoopHooks>,
     /// Prevention 1: tool-result repetition tracker. See [`ToolRepeatTracker`].
     tool_repeat: ToolRepeatTracker,
+    /// v1.2（停滞守卫）：本轮是否带来了新信息（至少一条结果内容是首次见到）。
+    /// 与 `tool_repeat` 的区别：不看工具名与参数，只问「模型有没有学到新东西」。
+    turn_gained_information: bool,
+    /// v1.2（停滞守卫）：本轮的结果是否**全部**是错误（同一方法持续失败）。
+    ///
+    /// 停滞的第三个条件：只在「一直在失败」时才有意义。成功的长任务
+    /// （批量处理、逐步交付）每轮都一样、也无文本，但它是**有进展**的，
+    /// 不能被判成停滞（`nini-conformance/tests/long_task_delivery.rs` 的
+    /// 60 步交付就是这种形状）。作为合取项而不是「有新内容也压过」的析取项，
+    /// 因此也不会把「每轮换来不同的新报错」这种真实排查进展判成停滞。
+    turn_all_errors: bool,
+    /// v1.2（停滞守卫）：本轮是否有过工具结果（判定只在有结果的轮做）。
+    ///
+    /// 存在两条互不相交的工具批路径——正常执行与 length-stop 拒绝
+    /// （`agent.rs` 里 `length_stop_reject` 分支）。判定点放在两者之后的
+    /// 唯一出口，靠这个标记决定「这一轮要不要判」，两条路径都不会漏。
+    turn_saw_tool_results: bool,
+    /// v1.2（停滞守卫）：本轮 assistant 文本，用于与上一轮比「意图是否在复读」。
+    turn_text: String,
+    /// v1.2（停滞守卫）：上一轮的 assistant 文本。
+    last_turn_text: String,
+    /// v1.2（停滞守卫）：连续停滞轮数。任何一轮带来新信息、或换了一个意图 → 清零。
+    stalled_turns: usize,
 }
 
 impl Agent {
@@ -763,6 +921,12 @@ impl Agent {
             retry_attempt: 0,
             overflow_recovery_attempted: false,
             consecutive_truncations: 0,
+            turn_gained_information: false,
+            turn_all_errors: true,
+            turn_saw_tool_results: false,
+            turn_text: String::new(),
+            last_turn_text: String::new(),
+            stalled_turns: 0,
             last_compaction_tokens: None,
             hooks,
             tool_repeat: ToolRepeatTracker::default(),
@@ -1397,13 +1561,88 @@ impl Agent {
     /// unmarked result, so the model had no basis to change strategy. With
     /// the signal in the input, the decision input itself carries the
     /// fact that it is repeating.
-    fn annotate_tool_result(&mut self, tool: &str, args: &str, content: &str) -> String {
+    /// 记录一条工具结果，返回给模型看的内容。
+    ///
+    /// 两件事合在一个入口，是因为它们用的是**同一条记录路径**：
+    ///
+    /// * Prevention 1（v0.9）：同一 (tool, args, content) 三元组再次出现 →
+    ///   内容前加 `[repeat: N]`。
+    /// * Prevention 2（v1.2 停滞守卫）：这条结果的内容在本次运行里是否首次见到 →
+    ///   记到 `turn_gained_information` / `turn_saw_tool_results`，由
+    ///   [`Agent::note_turn_progress`] 在本轮结束后判定。
+    fn annotate_tool_result(
+        &mut self,
+        tool: &str,
+        args: &str,
+        content: &str,
+        is_error: bool,
+    ) -> String {
         let count = self.tool_repeat.record(tool, args, content);
+        // 判定写在记录之内：`content_is_new` 会把这条内容记进集合。
+        if self.tool_repeat.content_is_new(content) {
+            self.turn_gained_information = true;
+        }
+        self.turn_all_errors &= is_error;
+        self.turn_saw_tool_results = true;
         if count > 1 {
             format!("[repeat: {count}] {content}")
         } else {
             content.to_string()
         }
+    }
+
+    /// v1.2（停滞守卫）：本轮结束后的停滞判定与升级。
+    ///
+    /// 根因现场（用户会话）：模型在工具链受阻后把同一个失败方法换了十几遍
+    /// 措辞重发。当时唯一能件事的 Prevention 1 以 (tool, args, content)
+    /// 三元组全等为键（[`ToolRepeatTracker::record`]），参数一改就不命中；
+    /// 就算命中，它也只能在结果前加一个 `[repeat: N]` 前缀，**无强制力**；
+    /// 唯一的硬出口是 [`RUNAWAY_TURN_BACKSTOP`]（20000 轮）或用户按 Esc。
+    ///
+    /// 判定面因此不看参数，只看三件与措辞无关的事实，**三条同时成立**才算停滞：
+    ///
+    /// 1. 本轮没带来新东西：没有一条结果内容的形状是本次运行里没见过的
+    ///    （判据见 [`ToolRepeatTracker::content_is_new`]：相似度而非全等，
+    ///    所以「同一个错误换个时间戳/路径」仍算旧信息）；
+    /// 2. 意图在复读：本轮 assistant 文本与上一轮相似度 ≥
+    ///    [`STALL_INTENT_SIMILARITY`]（两轮都无文本视为复读）；
+    /// 3. 本轮全部失败：成功的长任务（批量处理、逐步交付）也是每轮同形，
+    ///    但它在**有进展**，不进这条判定。
+    ///
+    /// 三条缺一不可，缺任何一条都会误杀：只看第 3 条会停在正常调试上，
+    /// 不看第 3 条会停在 60 步的正常长任务上（实测见
+    /// `nini-conformance/tests/long_task_delivery.rs`）。
+    /// 升级：达到 [`STALL_INTERVENTION_TURNS`] 注入 [`STALL_NOTICE`]（信息进
+    /// 决定输入，模型有机会自己换策略）；超过 [`MAX_STALLED_TURNS`] 抛
+    /// [`AgentError::Stalled`] 结束运行并汇报（历史保留，可再发一条消息继续）。
+    fn note_turn_progress(&mut self) -> Result<Option<String>, AgentError> {
+        let repeats_intent =
+            intent_similarity(&self.turn_text, &self.last_turn_text) >= STALL_INTENT_SIMILARITY;
+        self.last_turn_text.clear();
+        self.last_turn_text.push_str(&self.turn_text);
+        // 第三条 `turn_all_errors` 是这次误杀换来的：仓库自带的
+        // `nini-conformance/tests/long_task_delivery.rs` 里有一个「60 步全部
+        // 成功、每步输出都是 `ok`、模型不写任何文本」的长任务，它恰好满足
+        // 「无新信息 + 两轮都无文本（= 判成复读）」——没有第三条就会被
+        // 停在第 7 步。停滞的定义因此收紧成：**一直在失败**、没学到新东西、
+        // 说的还是同一句话。成功的长任务永远是「有进展」，不进这条判定。
+        let stalled = repeats_intent && !self.turn_gained_information && self.turn_all_errors;
+        if !stalled {
+            self.stalled_turns = 0;
+            return Ok(None);
+        }
+        self.stalled_turns += 1;
+        if self.stalled_turns > MAX_STALLED_TURNS {
+            return Err(AgentError::Stalled {
+                turns: self.stalled_turns - 1,
+            });
+        }
+        if self.stalled_turns == STALL_INTERVENTION_TURNS {
+            return Ok(Some(
+                STALL_NOTICE.replace("{turns}", &self.stalled_turns.to_string()),
+            ));
+        }
+        Ok(None)
     }
 
     /// Compact the history the way Pi does: through the caller's hook when
@@ -1700,6 +1939,11 @@ impl Agent {
                 }
 
                 iteration += 1;
+                // v1.2（停滞守卫）：每轮开局清掉本轮的进展证据，由本轮的
+                // `annotate_tool_result` 重新填写，轮末由 `note_turn_progress` 判定。
+                self.turn_gained_information = false;
+                self.turn_all_errors = true;
+                self.turn_saw_tool_results = false;
                 // v0.10 (R1d): the soft-stop hook is no longer consulted
                 // here. Pi evaluates it *after* the turn completes — see
                 // its position at the end of this loop body, and
@@ -2584,6 +2828,10 @@ impl Agent {
                 }
 
                 // Append assistant message to history.
+                // v1.2（停滞守卫）：先留一份本轮文本——下面的 push 会把它 move 进消息。
+                // 即使文本为空也要覆盖（空 vs 空视为复读，见 `note_turn_progress`）。
+                self.turn_text.clear();
+                self.turn_text.push_str(&assistant_text);
                 let mut assistant_content = Vec::new();
                 if !assistant_text.is_empty() {
                     assistant_content.push(ContentBlock::Text { text: assistant_text });
@@ -2744,6 +2992,16 @@ impl Agent {
                             name: tc.name.clone(),
                             output: reject_output.clone(),
                         };
+                        // v1.2（停滞守卫）：拒绝路径没有真实结果，但模型看到的
+                        // 就是这条固定报错，所以它同样要参与「有没有新信息」的记账。
+                        // 少了这一笔，连续「截断的 tool_call + 复读同一意图」是唯一
+                        // 不会被任何机制看见的循环（length 截断要求本轮无 tool_call，
+                        // 截断计数器也不会加）。
+                        if self.tool_repeat.content_is_new(&reject_output.content) {
+                            self.turn_gained_information = true;
+                        }
+                        self.turn_all_errors &= true;
+                        self.turn_saw_tool_results = true;
                         tool_results.push(ContentBlock::ToolResult {
                             tool_use_id: tc.id.clone(),
                             content: reject_output.content,
@@ -2897,7 +3155,13 @@ impl Agent {
                     // the wire shape is unchanged — the model now sees
                     // "[repeat: N]" at the head of a result it has already
                     // seen, and has the information to change strategy.
-                    let annotated = self.annotate_tool_result(&tc_name, &tc_args, &output.content);
+                    let annotated =
+                        self.annotate_tool_result(
+                            &tc_name,
+                            &tc_args,
+                            &output.content,
+                            output.is_error,
+                        );
                     tool_results_slots[idx] = Some(ContentBlock::ToolResult {
                         tool_use_id: tc_id,
                         content: annotated,
@@ -2994,6 +3258,24 @@ impl Agent {
 
                 self.messages.push(Message { role: Role::Tool, content: tool_results.clone(), timestamp: 0 });
                 }   // end of `if has_more_tool_calls`
+
+                // v1.2（停滞守卫）：本轮判定点。
+                //
+                // 放在两条工具批路径（正常执行 / length-stop 拒绝）**之后**
+                // 的唯一出口，而不是其中某一条内部：两条都写「本轮有结果」，
+                // 因此任何一条都不会绕过判定。无工具结果的轮不参与判定
+                // （模型只说话的一轮，运行本来就会正常结束）。
+                if self.turn_saw_tool_results {
+                    if let Some(notice) = self.note_turn_progress()? {
+                        // 与截断续跑同一约定：干预消息以 User 角色进历史
+                        // （同 [CONTEXT SUMMARY] / TRUNCATION_CONTINUATION_NOTICE）。
+                        self.messages.push(Message {
+                            role: Role::User,
+                            content: vec![ContentBlock::Text { text: notice }],
+                            timestamp: 0,
+                        });
+                    }
+                }
 
                 // v0.10 (R1c) — Pi's `hasMoreToolCalls = !batch.terminate`
                 // (`agent-loop.js:214`), evaluated *after* the batch
@@ -3200,7 +3482,13 @@ async fn run_single_tool(
         tokio::select! {
             result = exec => match result {
                 Ok(out) => out,
-                Err(e) => ToolOutput::err(e.to_string()),
+                // v1.1: an `invalid arguments` failure carries the tool's own
+                // parameter list, so the next call can be a repair instead of
+                // a guess (see `tool::tool_error_message`).
+                Err(e) => {
+                    let spec = tool.spec();
+                    ToolOutput::err(crate::tool::tool_error_message(&spec.name, &spec, &e))
+                }
             },
             _ = abort.wait_aborted() => {
                 return ToolOutput::err("[aborted during execute]".to_string());
@@ -4721,6 +5009,67 @@ mod tool_lifecycle_hook_tests {
         )
     }
 
+    /// v1.1: an `invalid arguments` failure must reach the model carrying
+    /// the tool's own parameter list, so the next call can be a repair.
+    ///
+    /// `tool::tool_error_message` has its own unit tests; this one proves the
+    /// loop actually **calls** it. A helper that is written, tested, and never
+    /// wired is the failure mode this test exists to exclude.
+    #[tokio::test(flavor = "current_thread")]
+    async fn invalid_args_reach_the_model_with_the_parameter_list() {
+        struct PickyTool;
+        #[async_trait]
+        impl Tool for PickyTool {
+            fn name(&self) -> &'static str {
+                "ctrl"
+            }
+            fn spec(&self) -> ToolSpec {
+                ToolSpec {
+                    name: "ctrl".into(),
+                    description: "x".into(),
+                    input_schema: serde_json::json!({
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "offset": {"type": "number"}
+                        },
+                        "required": ["path"]
+                    }),
+                }
+            }
+            async fn execute(&self, _a: Value, _c: ToolContext) -> Result<ToolOutput, ToolError> {
+                Err(ToolError::InvalidArgs("missing field `path`".into()))
+            }
+        }
+        let mut agent = agent_with_tool(Arc::new(PickyTool));
+        use futures_util::StreamExt;
+        {
+            let s = agent.run(crate::AgentMessage::user("hi"));
+            tokio::pin!(s);
+            while let Some(_ev) = s.next().await {}
+        }
+        let text = agent
+            .messages()
+            .iter()
+            .find(|m| m.role == Role::Tool)
+            .and_then(|m| {
+                m.content.iter().find_map(|c| match c {
+                    ContentBlock::ToolResult { content, .. } => Some(content.clone()),
+                    _ => None,
+                })
+            })
+            .expect("a ToolResult block must be in the history");
+        assert!(
+            text.contains("invalid arguments: missing field `path`"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Accepted parameters: offset, path"),
+            "the model never learned which parameters exist: {text}"
+        );
+        assert!(text.contains("(required: path)"), "{text}");
+    }
+
     /// REGRESSION: a tool with NO before/after hooks produces the
     /// same message log as v0.6.1 (no behavior change).
     #[tokio::test(flavor = "current_thread")]
@@ -5749,5 +6098,390 @@ mod build_request_behavior_parity_tests {
             }],
             "messages_after_last_usage must be an independent copy"
         );
+    }
+}
+
+#[cfg(test)]
+mod stall_guard_tests {
+    use super::*;
+    use crate::provider::{Capabilities, Provider, ProviderError, Request, StreamEvent};
+    use crate::tool::{Tool, ToolContext, ToolError, ToolOutput, ToolSpec};
+    use async_trait::async_trait;
+    use futures_core::Stream;
+    use serde_json::Value;
+    use std::pin::Pin;
+
+    /// 阻塞工具链的两种形状。
+    const ERR_A: &str = "objdump: unrecognised machine type for ARM64 aarch64 binary";
+    const ERR_B: &str = "capstone: no detail mode support for this architecture";
+
+    /// 事故的抽象：**每轮把同一个失败方法换一种措辞重发**。
+    ///
+    /// 两个特征缺一不可，它们一起定义了本次要堵的盲区：
+    /// * `args` 每轮都不同（换成真不同的脚本）→ 三元组键的 `[repeat: N]` 永远不命中；
+    /// * `text` 每轮只改标点/连接词 → 意图在复读。
+    struct RewordedRetryProvider {
+        turn: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        /// true：每轮换实质不同的意图（用于验证不误杀）。
+        changing_intent: bool,
+        /// true：`stop_reason` 报 `length`（触发 length-stop 拒绝路径）。
+        truncated: bool,
+    }
+
+    impl Provider for RewordedRetryProvider {
+        fn name(&self) -> &'static str {
+            "reworded-retry"
+        }
+        fn capabilities(&self) -> Capabilities {
+            Capabilities::default()
+        }
+        fn stream(
+            &self,
+            _req: Request,
+        ) -> Pin<Box<dyn Stream<Item = Result<StreamEvent, ProviderError>> + Send + 'static>>
+        {
+            let n = self.turn.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let text = if self.changing_intent {
+                // 每轮实质不同的意图。只用数字区分不算换意图
+                // （「Step 1 / Step 2」句子的 bigram 相似度 >0.9），必须换主题。
+                const STEPS: [&str; 6] = [
+                    "先列出符号表里导出的函数名，确认 MakeKey 存在。",
+                    "读第 12 行的汇编，判断这个分支是不是密钥展开。",
+                    "用 gdb 在 MakeKey 入口下断点，抓一次调用栈。",
+                    "把 .rodata 段里那段常量 dump 出来做相关性检查。",
+                    "换用 llvm-objdump 重新反汇编同一段 .text。",
+                    "写一个小脚本让目标程序自己跑一遍，观察输出长度。",
+                ];
+                STEPS[n % STEPS.len()].to_string()
+            } else {
+                // 事故原文的两个变体：只有标点与连接词在变。
+                match n % 2 {
+                    0 => "停止循环，直接执行脚本。capstone 非 detail，op_str 匹配，扫 .text。"
+                        .to_string(),
+                    _ => "停止循环。直接执行。capstone 非 detail，op_str 匹配，扫 .text。"
+                        .to_string(),
+                }
+            };
+            // 参数每轮都不同：换一个真不同的脚本。
+            let input = serde_json::json!({ "script": format!("sweep_{n}.py") });
+            let stop_reason = if self.truncated { "length" } else { "tool_use" };
+            Box::pin(futures_util::stream::iter(vec![
+                Ok(StreamEvent::MessageStart {
+                    id: format!("msg-{n}"),
+                    model: "test".into(),
+                }),
+                Ok(StreamEvent::TextDelta { text }),
+                Ok(StreamEvent::ToolCallStart {
+                    id: format!("tc-{n}"),
+                    name: "ctrl".into(),
+                }),
+                Ok(StreamEvent::ToolCallDelta {
+                    id: format!("tc-{n}"),
+                    input_json_delta: input.to_string(),
+                }),
+                Ok(StreamEvent::ToolCallStop {
+                    id: format!("tc-{n}"),
+                    input_json: input,
+                }),
+                Ok(StreamEvent::MessageStop {
+                    stop_reason: stop_reason.into(),
+                    usage: Usage::default(),
+                }),
+            ]))
+        }
+    }
+
+    /// 工具链受阻的样子：每次都失败。`alternating` 时两个报错轮换着出。
+    struct BlockedTool {
+        alternating: bool,
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+    #[async_trait]
+    impl Tool for BlockedTool {
+        fn name(&self) -> &'static str {
+            "ctrl"
+        }
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: "ctrl".into(),
+                description: "blocked disassembler".into(),
+                input_schema: serde_json::json!({"type": "object"}),
+            }
+        }
+        async fn execute(&self, _a: Value, _c: ToolContext) -> Result<ToolOutput, ToolError> {
+            let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let msg = if self.alternating && n % 2 == 1 {
+                ERR_B
+            } else {
+                ERR_A
+            };
+            Ok(ToolOutput::err(msg.to_string()))
+        }
+    }
+
+    fn stall_agent(changing_intent: bool, alternating: bool, truncated: bool) -> Agent {
+        Agent::new(
+            Arc::new(RewordedRetryProvider {
+                turn: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                changing_intent,
+                truncated,
+            }),
+            ToolRegistry::new().register(Arc::new(BlockedTool {
+                alternating,
+                calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            })),
+            RunConfig {
+                // 远大于停滞上限：确保结束原因是 Stalled，不是轮次兜底。
+                runaway_turn_backstop: Some(500),
+                ..RunConfig::new("test-model")
+            },
+        )
+    }
+
+    async fn run_to_end(agent: &mut Agent) -> Option<AgentError> {
+        use futures_util::StreamExt;
+        let mut err = None;
+        {
+            let s = agent.run(crate::AgentMessage::user("disassemble it"));
+            tokio::pin!(s);
+            while let Some(ev) = s.next().await {
+                if let Err(e) = ev {
+                    err = Some(e);
+                    break;
+                }
+            }
+        }
+        err
+    }
+
+    fn assert_stalled(err: Option<AgentError>) {
+        match err {
+            Some(AgentError::Stalled { turns }) => assert!(
+                turns >= MAX_STALLED_TURNS,
+                "reported turns must reach the limit: {turns}"
+            ),
+            other => panic!("expected AgentError::Stalled, got {other:?}"),
+        }
+    }
+
+    /// 同一失败方法换措辞重发 → 必须在 MAX_STALLED_TURNS 轮内结束并汇报，
+    /// 而不是烧到轮次兜底（20000 轮）或等用户按 Esc。
+    #[tokio::test(flavor = "current_thread")]
+    async fn reworded_retries_end_with_stalled() {
+        let mut agent = stall_agent(false, false, false);
+        assert_stalled(run_to_end(&mut agent).await);
+
+        // 干预消息必须真的进了历史：模型决定输入里有这条信息才算修好
+        // （只记一个计数器、不告诉模型，是「写了但没接上」）。
+        let notice = agent
+            .messages()
+            .iter()
+            .filter_map(|m| match m.content.first() {
+                Some(ContentBlock::Text { text }) if text.starts_with("[STALL") => {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+            .next()
+            .expect("the STALL notice must be in the history");
+        assert!(
+            notice.contains("materially different route"),
+            "the notice must demand a different route: {notice}"
+        );
+        // 参数每轮不同，三元组键的 `[repeat: N]` 不该出现——这正是旧机制
+        // 看不见的形状，本测试因此证明守卫不是靠它生效的。
+        let repeats = agent
+            .messages()
+            .iter()
+            .filter(|m| m.role == Role::Tool)
+            .flat_map(|m| m.content.iter())
+            .filter(|c| {
+                matches!(c, ContentBlock::ToolResult { content, .. } if content.starts_with("[repeat:"))
+            })
+            .count();
+        assert_eq!(
+            repeats, 0,
+            "args differ on every turn, so the triple-keyed marker must never fire"
+        );
+    }
+
+    /// 两个失败输出 A/B 交替重发（换个脚本换来换去、报错在两条之间跳）：
+    /// 必须算停滞。「只和上一轮比」会永远判「有新信息」，这条锁住全历史比较。
+    #[tokio::test(flavor = "current_thread")]
+    async fn alternating_failure_outputs_still_count_as_stalled() {
+        let mut agent = stall_agent(false, true, false);
+        assert_stalled(run_to_end(&mut agent).await);
+    }
+
+    /// length-stop 拒绝路径：模型每轮都在 tool_call JSON 写到一半时截断，
+    /// 拿到的是同一条 `[reject]` 报错、且措辞不变 → 同样必须算停滞。
+    ///
+    /// 这条路径过去既不记 `[repeat]` 也不进判定（判定原来只在正常批内部），
+    /// 是唯一一个「任何机制都看不见」的循环。
+    #[tokio::test(flavor = "current_thread")]
+    async fn truncated_tool_call_rejections_still_count_as_stalled() {
+        let mut agent = stall_agent(false, false, true);
+        assert_stalled(run_to_end(&mut agent).await);
+        // 拒绝路径的报错必须真的写到历史里（证明走的是那条路径，不是正常执行）。
+        let rejected = agent
+            .messages()
+            .iter()
+            .filter(|m| m.role == Role::Tool)
+            .flat_map(|m| m.content.iter())
+            .any(|c| matches!(c, ContentBlock::ToolResult { content, .. } if content.contains("[reject]")));
+        assert!(rejected, "the reject path must have produced tool results");
+    }
+
+    /// 同一份失败输出、但每轮意图真的换了（不同思路）→ **不**判停滞。
+    /// 这条锁住误杀边界：停滞要求「无新信息」与「意图复读」同时成立。
+    #[tokio::test(flavor = "current_thread")]
+    async fn different_intent_with_repeated_output_is_not_a_stall() {
+        let mut agent = stall_agent(true, false, false);
+        match run_to_end(&mut agent).await {
+            Some(AgentError::RunawayGuard { .. }) => {}
+            other => panic!("expected the turn backstop, got {other:?}"),
+        }
+    }
+
+    /// 回归锁：**成功**的长任务不能被判成停滞。
+    ///
+    /// 形状来自仓库自带的 `nini-conformance/tests/long_task_delivery.rs`
+    /// （60 步全部成功、每步输出都是 `ok`、模型不写任何文本）：它满足
+    /// 「无新信息 + 两轮都无文本」，被第一版判定误杀在第 7 步。锁在这里，
+    /// 是为了让下一次改判定面时在 `cargo test -p nini-core` 里就红，
+    /// 而不是等 workspace 级的 conformance 测试。
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_successful_repetitive_long_task_is_not_a_stall() {
+        struct BatchProvider {
+            turn: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+            steps: usize,
+        }
+        impl Provider for BatchProvider {
+            fn name(&self) -> &'static str {
+                "batch"
+            }
+            fn capabilities(&self) -> Capabilities {
+                Capabilities::default()
+            }
+            fn stream(
+                &self,
+                _req: Request,
+            ) -> Pin<Box<dyn Stream<Item = Result<StreamEvent, ProviderError>> + Send + 'static>>
+            {
+                let n = self.turn.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if n >= self.steps {
+                    return Box::pin(futures_util::stream::iter(vec![
+                        Ok(StreamEvent::MessageStart {
+                            id: "final".into(),
+                            model: "test".into(),
+                        }),
+                        Ok(StreamEvent::TextDelta {
+                            text: "TASK DELIVERED: all steps done".into(),
+                        }),
+                        Ok(StreamEvent::MessageStop {
+                            stop_reason: "stop".into(),
+                            usage: Usage::default(),
+                        }),
+                    ]));
+                }
+                let input = serde_json::json!({ "command": format!("step-{n}") });
+                Box::pin(futures_util::stream::iter(vec![
+                    Ok(StreamEvent::MessageStart {
+                        id: format!("msg-{n}"),
+                        model: "test".into(),
+                    }),
+                    Ok(StreamEvent::ToolCallStart {
+                        id: format!("tc-{n}"),
+                        name: "ctrl".into(),
+                    }),
+                    Ok(StreamEvent::ToolCallDelta {
+                        id: format!("tc-{n}"),
+                        input_json_delta: input.to_string(),
+                    }),
+                    Ok(StreamEvent::ToolCallStop {
+                        id: format!("tc-{n}"),
+                        input_json: input,
+                    }),
+                    Ok(StreamEvent::MessageStop {
+                        stop_reason: "tool_use".into(),
+                        usage: Usage::default(),
+                    }),
+                ]))
+            }
+        }
+
+        /// 每步都成功，但输出恒为 `ok`（不是错误，也没有新信息）。
+        struct OkTool;
+        #[async_trait]
+        impl Tool for OkTool {
+            fn name(&self) -> &'static str {
+                "ctrl"
+            }
+            fn spec(&self) -> ToolSpec {
+                ToolSpec {
+                    name: "ctrl".into(),
+                    description: "always ok".into(),
+                    input_schema: serde_json::json!({"type": "object"}),
+                }
+            }
+            async fn execute(&self, _a: Value, _c: ToolContext) -> Result<ToolOutput, ToolError> {
+                Ok(ToolOutput::ok("ok".to_string()))
+            }
+        }
+
+        let steps = 20;
+        let mut agent = Agent::new(
+            Arc::new(BatchProvider {
+                turn: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                steps,
+            }),
+            ToolRegistry::new().register(Arc::new(OkTool)),
+            RunConfig {
+                runaway_turn_backstop: Some(100),
+                ..RunConfig::new("test-model")
+            },
+        );
+        match run_to_end(&mut agent).await {
+            None => {}
+            other => panic!("a successful repetitive long task must not be stopped: {other:?}"),
+        }
+        // 20 步都真的跑了，没有被提前收走。
+        let results = agent
+            .messages()
+            .iter()
+            .filter(|m| m.role == Role::Tool)
+            .count();
+        assert_eq!(results, steps, "every step must run to completion");
+    }
+
+    /// 判定面本身：事故原文的两个变体必须判为复读，换任务的句子必须判为不复读。
+    /// 阈值 `STALL_INTENT_SIMILARITY` 就是以这两簇为依据取的。
+    #[test]
+    fn intent_similarity_separates_reworded_from_unrelated() {
+        let a = "停止循环，直接执行脚本。capstone 非 detail，op_str 匹配，扫 .text。";
+        let b = "停止循环。直接执行。capstone 非 detail，op_str 匹配，扫 .text。";
+        let c = "现在看一下符号表里导出的函数，确认 MakeKey 的调用者。";
+        assert!(
+            intent_similarity(a, b) >= STALL_INTENT_SIMILARITY,
+            "reworded same intent must be similar: {}",
+            intent_similarity(a, b)
+        );
+        assert!(
+            intent_similarity(a, c) < STALL_INTENT_SIMILARITY,
+            "a different step must not be similar: {}",
+            intent_similarity(a, c)
+        );
+        assert_eq!(intent_similarity("", ""), 1.0, "silent + silent = repeat");
+        assert_eq!(intent_similarity("", "x"), 0.0, "silent vs speech");
+    }
+
+    /// 「同一段输出」的判据：换个时间戳/偏移量仍是同一段；两条不同的报错不是。
+    #[test]
+    fn content_similarity_ignores_noise_but_separates_different_errors() {
+        let a = "objdump: unrecognised machine type for ARM64 binary at offset 0x1000";
+        let b = "objdump: unrecognised machine type for ARM64 binary at offset 0x20a4";
+        assert!(jaccard(&char_bigrams(a), &char_bigrams(b)) >= STALL_CONTENT_SIMILARITY);
+        assert!(jaccard(&char_bigrams(ERR_A), &char_bigrams(ERR_B)) < STALL_CONTENT_SIMILARITY);
+        assert_eq!(jaccard(&char_bigrams(""), &char_bigrams("")), 1.0);
     }
 }
