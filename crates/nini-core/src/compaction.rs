@@ -114,6 +114,16 @@ const TEXT_CHARS_PER_TOKEN: usize = 4;
 const CJK_CHARS_PER_TOKEN: usize = 2;
 const MIXED_CHARS_PER_TOKEN: usize = 3;
 
+/// Pi's `ESTIMATED_IMAGE_CHARS`
+/// (`references/spec-v0.85.1/compaction/compaction.ts:251`): each image is
+/// counted as 4800 **characters** (1200 tokens at Pi's chars/4).
+///
+/// nini's `provider::ContentBlock` has no image variant — a Pi image is
+/// degraded to a placeholder *text* before it reaches the estimators — so
+/// we detect that placeholder and charge the image's Pi cost instead of the
+/// placeholder's literal length.
+const ESTIMATED_IMAGE_CHARS: usize = 4800;
+
 /// Estimate tokens for a string using per-glyph classification:
 /// - ASCII bytes → ~4 chars/token
 /// - CJK glyphs → ~2 chars/token
@@ -136,6 +146,24 @@ pub fn estimate_string_tokens(s: &str) -> u32 {
         + cjk_chars.div_ceil(CJK_CHARS_PER_TOKEN)
         + other_chars.div_ceil(MIXED_CHARS_PER_TOKEN);
     tokens as u32
+}
+
+/// Token cost of one image on Pi's scale: 4800 chars / 4 chars-per-token.
+fn estimate_image_tokens() -> u32 {
+    (ESTIMATED_IMAGE_CHARS / TEXT_CHARS_PER_TOKEN) as u32
+}
+
+/// Count a `ContentBlock::Text`, treating an image placeholder as a Pi-cost
+/// image (4800 chars → 1200 tokens) rather than its literal placeholder text
+/// (~41 chars). Normal text is counted as before.
+fn estimate_text_block_tokens(text: &str) -> u32 {
+    if text == crate::conversion::NON_VISION_USER_IMAGE_PLACEHOLDER
+        || text == crate::conversion::NON_VISION_TOOL_IMAGE_PLACEHOLDER
+    {
+        estimate_image_tokens()
+    } else {
+        estimate_string_tokens(text)
+    }
 }
 
 /// Returns true if `c` is a CJK Unified Ideograph, Hiragana, Katakana, or
@@ -167,18 +195,19 @@ pub fn is_cjk(c: char) -> bool {
 /// spent twice (once on the summary, once again on the content it
 /// summarizes).
 ///
-/// What it does **not** count:
+/// Images and thinking, reached through the message estimator:
 /// - **Images.** `provider::ContentBlock` has no image variant (only
 ///   Text / ToolUse / ToolResult) and a Pi image is degraded to a
 ///   placeholder *text* before it reaches this type
-///   (`crate::conversion::NON_VISION_USER_IMAGE_PLACEHOLDER`), so there
-///   is no "image block" to meet here. Pi's `ESTIMATED_IMAGE_CHARS`
+///   (`crate::conversion::NON_VISION_USER_IMAGE_PLACEHOLDER`). A message
+///   entry's image placeholder is charged Pi's `ESTIMATED_IMAGE_CHARS`
 ///   (4800 **characters**,
-///   `references/spec-v0.85.1/compaction/compaction.ts:251`) therefore
-///   does not apply to nini.
-/// - **Thinking.** Same reason: `provider::ContentBlock` has no
-///   thinking variant. An imported Pi thinking block is carried as plain
-///   text (`crate::legacy_from_block`), so it is counted — as text.
+///   `references/spec-v0.85.1/compaction/compaction.ts:251`) — 1200 tokens —
+///   via [`estimate_legacy_message_tokens`], not its literal placeholder
+///   length (previously a known deviation: severe undercount).
+/// - **Thinking.** `provider::ContentBlock` has no thinking variant. An
+///   imported Pi thinking block is carried as plain text
+///   (`crate::legacy_from_block`), so it is counted — as text.
 /// - **`EntryType::BranchSummary` summaries — counted (deviation resolved).**
 ///   Pi counts them (`references/spec-v0.85.1/compaction/compaction.ts:302-306`:
 ///   `branchSummary` / `compactionSummary` → `summary.length`); nini now
@@ -237,19 +266,19 @@ fn is_user_turn_boundary(entries: &[Entry], i: usize) -> bool {
 /// [`estimate_legacy_message_tokens`]'s job. `compact()` uses this one to
 /// size the summary it just built.
 ///
-/// There is **no image branch**: `provider::ContentBlock` has no image
-/// variant (Text / ToolUse / ToolResult only) and a Pi image is degraded
-/// to a placeholder *text* before it gets here, so an image is counted
-/// as the text of that placeholder. Pi's `ESTIMATED_IMAGE_CHARS`
-/// (`references/spec-v0.85.1/compaction/compaction.ts:251`) is 4800
-/// **characters** — 1200 tokens at Pi's chars/4 — and it does not apply
-/// to this function.
+/// Images are counted at Pi's `ESTIMATED_IMAGE_CHARS`
+/// (`references/spec-v0.85.1/compaction/compaction.ts:251`): 4800
+/// **characters** — 1200 tokens at Pi's chars/4. `provider::ContentBlock`
+/// has no image variant (Text / ToolUse / ToolResult only) and a Pi image
+/// is degraded to a placeholder *text* before it gets here, so an image
+/// placeholder is detected and charged the image's Pi cost rather than its
+/// literal placeholder text.
 pub fn estimate_message_tokens(msg: &AgentMessage) -> u32 {
     let mut total_tokens: u32 = 0;
     for block in &msg.content {
         match block {
             ContentBlock::Text { text } => {
-                total_tokens = total_tokens.saturating_add(estimate_string_tokens(text));
+                total_tokens = total_tokens.saturating_add(estimate_text_block_tokens(text));
             }
             ContentBlock::ToolUse { input, .. } => {
                 // Input JSON only — the tool *name* is not counted here
@@ -290,7 +319,7 @@ pub fn estimate_provider_messages_tokens(messages: &[Message]) -> u32 {
             for b in &m.content {
                 match b {
                     ContentBlock::Text { text } => {
-                        tokens = tokens.saturating_add(estimate_string_tokens(text));
+                        tokens = tokens.saturating_add(estimate_text_block_tokens(text));
                     }
                     ContentBlock::ToolUse { input, .. } => {
                         let s = serde_json::to_string(input).unwrap_or_default();
@@ -345,7 +374,7 @@ pub fn estimate_legacy_message_tokens(msg: &AgentMessage) -> u32 {
     for block in &msg.content {
         match block {
             ContentBlock::Text { text } => {
-                tokens = tokens.saturating_add(estimate_string_tokens(text));
+                tokens = tokens.saturating_add(estimate_text_block_tokens(text));
             }
             ContentBlock::ToolUse { name, input, .. } => {
                 tokens = tokens.saturating_add(estimate_string_tokens(name));
@@ -1633,6 +1662,55 @@ mod tests {
         let tokens = estimate_message_tokens(&msg);
         // 2 CJK chars → 1 token.
         assert_eq!(tokens, 1);
+    }
+
+    // ========================================================================
+    // Image estimation: placeholders charged at Pi's ESTIMATED_IMAGE_CHARS
+    // ========================================================================
+
+    #[test]
+    fn estimate_message_tokens_charges_image_placeholder_at_pi_cost() {
+        // Pi's ESTIMATED_IMAGE_CHARS = 4800 chars → 1200 tokens.
+        // A user/tool image is degraded to a placeholder *text*; it must be
+        // charged the image's Pi cost, not its literal ~41 chars.
+        let user_msg = Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: crate::conversion::NON_VISION_USER_IMAGE_PLACEHOLDER.to_string(),
+            }],
+            timestamp: 0,
+        };
+        assert_eq!(estimate_message_tokens(&user_msg), 1200);
+
+        let tool_msg = Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: crate::conversion::NON_VISION_TOOL_IMAGE_PLACEHOLDER.to_string(),
+            }],
+            timestamp: 0,
+        };
+        assert_eq!(estimate_message_tokens(&tool_msg), 1200);
+    }
+
+    #[test]
+    fn estimate_text_block_counts_normal_text_normally() {
+        // Normal text is unaffected by the image-placeholder branch.
+        assert_eq!(estimate_text_block_tokens("hello world"), 3); // 11 chars → 3
+        assert_eq!(estimate_text_block_tokens("你好"), 1); // 2 CJK → 1
+    }
+
+    #[test]
+    fn estimate_legacy_message_counts_image_placeholder_at_pi_cost() {
+        // The compaction-budget estimator (with role base) also charges the
+        // image at Pi's cost: base 1 (user) + 1200 (image).
+        let msg = Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: crate::conversion::NON_VISION_USER_IMAGE_PLACEHOLDER.to_string(),
+            }],
+            timestamp: 0,
+        };
+        assert_eq!(estimate_legacy_message_tokens(&msg), 1201);
     }
 
     // ========================================================================
