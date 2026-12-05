@@ -164,12 +164,17 @@ pub(crate) async fn run_demo(
     // decision. A restriction that holds in the TUI and evaporates in
     // `-p` is not a restriction.
     let tools = crate::app::build_run_tools(tool_cfg, &cwd);
-    let (context_files, _diag, cerr) = crate::app::load_context_files_for_run(&cwd, tool_cfg.trusted, tool_cfg);
+    let (context_files, _diag, cerr) =
+        crate::app::load_context_files_for_run(&cwd, tool_cfg.trusted, tool_cfg);
     for err in &cerr {
         eprintln!("[nini] context file: {err}");
     }
     let system = prompt_setup::settings_to_system_prompt(
-        &settings, &cwd, &tools, &skills_prompt, &context_files,
+        &settings,
+        &cwd,
+        &tools,
+        &skills_prompt,
+        &context_files,
     );
     let config = demo_run_config(tool_cfg, &settings, model, system);
     let mut agent = Agent::new(provider_impl, tools, config);
@@ -299,15 +304,24 @@ pub(crate) async fn run_print(
     // `--tools`/`--exclude-tools`/`--no-tools` *and* the project trust
     // decision. A restriction that holds in the TUI and evaporates in
     // `-p` is not a restriction.
-    let tools = crate::app::build_run_tools(tool_cfg, &cwd);
-    let (context_files, _diag, cerr) = crate::app::load_context_files_for_run(&cwd, tool_cfg.trusted, tool_cfg);
+    let mut tools = crate::app::build_run_tools(tool_cfg, &cwd);
+    let (context_files, _diag, cerr) =
+        crate::app::load_context_files_for_run(&cwd, tool_cfg.trusted, tool_cfg);
     for err in &cerr {
         eprintln!("[nini] context file: {err}");
     }
     let system = prompt_setup::settings_to_system_prompt(
-        &settings, &cwd, &tools, &skills_prompt, &context_files,
+        &settings,
+        &cwd,
+        &tools,
+        &skills_prompt,
+        &context_files,
     );
     let config = print_run_config(tool_cfg, &settings, model, system);
+    // v1.1: `-p` gets the `task` tool too. A capability that exists in the
+    // TUI and evaporates in the entry point every script uses is not a
+    // capability (same reasoning as the tool filters above).
+    crate::subagent::install(&mut tools, tool_cfg, provider_impl.clone(), &config);
     let mut agent = Agent::new(provider_impl, tools, config);
     let mut stream = std::pin::pin!(agent.run(nini_core::AgentMessage::user(user_input)));
     let mut stdout_text = String::new();

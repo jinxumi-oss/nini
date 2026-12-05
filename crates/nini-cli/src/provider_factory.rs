@@ -677,11 +677,16 @@ fn leak_header_name(name: &str) -> &'static str {
 /// 而 nini 只有 OpenAI Chat Completions 这一套方言描述符
 /// （`nini_ai::openai::OpenAiCompat`）。
 fn compat_for(id: &str, base_url: &str, compat: Option<&ProviderCompat>) -> OpenAiCompat {
-    let base = if provider_registry::is_thin_shell(id) {
+    let mut base = if provider_registry::is_thin_shell(id) {
         nini_ai::openai_compat::detect_compat(id, base_url)
     } else {
         OpenAiCompat::default()
     };
+    // v0.17：本机端点（llama.cpp）需要 chat_template_kwargs 才能关思考。
+    let is_local = base_url.starts_with("http://127.0.0.1")
+        || base_url.starts_with("http://localhost")
+        || base_url.starts_with("http://[::1]");
+    base.emit_thinking_off_kwargs = is_local;
     let Some(compat) = compat else {
         return base;
     };

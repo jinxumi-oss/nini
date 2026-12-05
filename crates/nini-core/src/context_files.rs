@@ -173,10 +173,8 @@ mod tests {
     struct TempTree(PathBuf);
     impl TempTree {
         fn new(tag: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "nini-context-files-{tag}-{}",
-                std::process::id()
-            ));
+            let dir = std::env::temp_dir()
+                .join(format!("nini-context-files-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir)
@@ -218,11 +216,7 @@ mod tests {
         let root = tmp.path().join("proj-root");
         let cwd = root.join("proj");
         std::fs::create_dir_all(&cwd).unwrap();
-        let result = load_context_files_with_user_file(
-            Some(&user_file),
-            &cwd,
-            Some(&root),
-        );
+        let result = load_context_files_with_user_file(Some(&user_file), &cwd, Some(&root));
         assert_eq!(result.files.len(), 1);
         assert_eq!(result.files[0].content, "global rule");
         assert_eq!(result.files[0].path, user_file);
@@ -235,9 +229,11 @@ mod tests {
         let tmp = TempTree::new("boundary");
         let cwd = tmp.path().join("a").join("b");
         write(&cwd.join(CONTEXT_FILE_NAME), "inner");
-        write(&tmp.path().join(CONTEXT_FILE_NAME), "outer-outside-boundary");
-        let result =
-            load_context_files_with_user_file(None, &cwd, Some(tmp.path()));
+        write(
+            &tmp.path().join(CONTEXT_FILE_NAME),
+            "outer-outside-boundary",
+        );
+        let result = load_context_files_with_user_file(None, &cwd, Some(tmp.path()));
         assert_eq!(result.files.len(), 1, "boundary must stop the walk");
         assert_eq!(result.files[0].content, "inner");
     }
@@ -263,8 +259,7 @@ mod tests {
         let root = tmp.path().join("root");
         let cwd = root.join("proj");
         write(&cwd.join(CONTEXT_FILE_NAME), "PROJECT");
-        let result =
-            load_context_files_with_user_file(Some(&user_file), &cwd, Some(&root));
+        let result = load_context_files_with_user_file(Some(&user_file), &cwd, Some(&root));
         assert_eq!(result.files.len(), 2);
         // user-level is first (lowest priority), project last (wins).
         assert_eq!(result.files[0].content, "GLOBAL");
@@ -279,8 +274,7 @@ mod tests {
         let root = tmp.path().join("root");
         let cwd = root.join("proj");
         std::fs::create_dir_all(&cwd).unwrap();
-        let result =
-            load_context_files_with_user_file(Some(&bad), &cwd, Some(&root));
+        let result = load_context_files_with_user_file(Some(&bad), &cwd, Some(&root));
         assert!(!result.errors.is_empty());
         assert!(result.errors[0].contains("AGENTS.md"));
         assert!(result.files.is_empty());

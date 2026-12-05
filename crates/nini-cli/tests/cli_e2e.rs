@@ -59,7 +59,20 @@ fn cli_version() {
     let (out, _err, code) = run_nini(&["--version"], b"");
     assert_eq!(code, 0, "nini --version should exit 0");
     assert!(out.starts_with("nini "), "version output: {out}");
-    assert!(out.contains("0."), "version should contain a semver: {out}");
+    // 这里要锁的是「`--version` 打出一个 semver」，不是某个具体数字。
+    //
+    // 旧断言是 `out.contains("0.")`：它把 0.x/1.0.x 的补丁号当成了常量，
+    // 于是 1.0.3 → 1.1.0 的版本抬升就让它红，而 red 的原因与「版本是不是
+    // semver」无关。改成校验三段纯数字的形状，任何后续版本号都成立。
+    let version = out.split_whitespace().nth(1).unwrap_or_default();
+    let parts: Vec<&str> = version.split('.').collect();
+    assert_eq!(parts.len(), 3, "version must be MAJOR.MINOR.PATCH: {out}");
+    for part in &parts {
+        assert!(
+            !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()),
+            "version must be numeric in every segment: {out}"
+        );
+    }
 }
 
 // =====================================================================

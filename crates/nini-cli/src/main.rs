@@ -21,7 +21,13 @@ pub(crate) mod demo;
 pub(crate) mod info;
 pub(crate) mod prompt_setup;
 pub(crate) mod provider_factory;
+pub(crate) mod subagent;
 pub(crate) mod tool_registry;
+
+#[cfg(test)]
+mod planner_debug;
+mod scout_debug;
+mod workflow_e2e;
 
 /// What the build was made of: profile, source, dirt, and when.
 ///
@@ -389,53 +395,14 @@ fn validate_tool_execution(raw: &str) -> Result<String, String> {
 /// real work, so a placeholder is treated as "the user did not choose" and
 /// the settings file decides.
 ///
-/// The settings file's `default_model` is `provider/model` (that is how
-/// nini's own `/model` writes it), and the provider is the half before the
-/// slash. The model's own half is what goes on the wire: nini sends the
-/// model id to the provider as it is, and a provider that serves one model
-/// rejects the qualified form.
-///
-/// An explicit `--provider` / `--model` (or `NINI_PROVIDER` / `NINI_MODEL`,
-/// which clap folds into the same fields) always wins.
+/// The rule itself lives in `app::resolve_startup_backend` — shared with the
+/// TUI startup, so one rule, one place, and the ACP path cannot drift from
+/// the TUI. What only exists here is the ACP-side detail of which settings
+/// file is read.
 fn acp_backend(cli_provider: &str, cli_model: &str) -> (String, String) {
     let cwd = std::env::current_dir().unwrap_or_default();
     let settings = load_settings(&cwd);
-
-    let chosen = settings
-        .default_model
-        .as_deref()
-        .or(settings.model.as_deref())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-
-    let (settings_provider, settings_model) = match chosen.as_deref() {
-        Some(qualified) => match qualified.split_once('/') {
-            Some((provider, model)) => (provider.to_string(), model.to_string()),
-            None => (String::new(), qualified.to_string()),
-        },
-        None => (String::new(), String::new()),
-    };
-
-    let provider = if cli_provider != "fixture" {
-        cli_provider.to_string()
-    } else if !settings_provider.is_empty() {
-        settings_provider
-    } else if let Some(provider) = settings.provider.as_deref().filter(|p| !p.is_empty()) {
-        provider.to_string()
-    } else {
-        cli_provider.to_string()
-    };
-
-    let model = if cli_model != DEFAULT_MODEL {
-        cli_model.to_string()
-    } else if !settings_model.is_empty() {
-        settings_model
-    } else {
-        cli_model.to_string()
-    };
-
-    (provider, model)
+    app::resolve_startup_backend(cli_provider, cli_model, &settings)
 }
 
 /// One function means one place where the flags become the config the run
@@ -464,7 +431,11 @@ fn app_config_from_args(args: &Args) -> app::AppConfig {
         (!args.append_system_prompt.is_empty()).then(|| args.append_system_prompt.join("\n\n"));
     cfg.skill_paths = args.skill.iter().map(std::path::PathBuf::from).collect();
     cfg.no_context_files = args.no_context_files;
-    cfg.context_file_paths = args.context_file.iter().map(std::path::PathBuf::from).collect();
+    cfg.context_file_paths = args
+        .context_file
+        .iter()
+        .map(std::path::PathBuf::from)
+        .collect();
     cfg.trusted = args.approve;
     cfg.thinking = args.thinking.clone();
     cfg.max_iterations = args.max_iterations;

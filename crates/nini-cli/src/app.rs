@@ -238,9 +238,11 @@ pub(crate) fn load_context_files_for_run(
     // them only when the trust store has this cwd at `Trusted`.
     if !trusted && !project_cwd_is_trusted(cwd) {
         let agent_dir = nini_core::paths::agent_dir();
-        result
-            .files
-            .retain(|f| f.path.parent().is_some_and(|p| Some(p) == agent_dir.as_deref()));
+        result.files.retain(|f| {
+            f.path
+                .parent()
+                .is_some_and(|p| Some(p) == agent_dir.as_deref())
+        });
     }
     // Explicit `--context-file` paths are always injected, whatever the
     // trust decision: the user named them on the command line.
@@ -605,6 +607,56 @@ async fn wait_signal(signal: Option<&nini_core::abort_signal::AbortSignal>) {
 /// tell that the provider never started.
 ///
 /// So the reason travels with the provider, and the TUI shows it.
+/// 启动后端解析 —— 「主力模型与 provider 从哪来」的**单一规则**。
+///
+/// ACP 路径（main.rs 的 `acp_backend`）与 TUI 启动共用本规则，避免同一条
+/// 规则写两处、改一处忘另一处。settings 文件的 `default_model` 是
+/// `provider/model`（nini 自己的 `/model` 就是这么写的），provider 是斜杠
+/// 前的半边；模型半边按原样发上线路，单模型 provider 会拒绝带前缀的形式。
+/// 显式 `--provider` / `--model`（或 `NINI_PROVIDER` / `NINI_MODEL`，clap 折进
+/// 同一对字段）永远优先。
+pub(crate) fn resolve_startup_backend(
+    cli_provider: &str,
+    cli_model: &str,
+    settings: &nini_core::settings::Settings,
+) -> (String, String) {
+    let chosen = settings
+        .default_model
+        .as_deref()
+        .or(settings.model.as_deref())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+
+    let (settings_provider, settings_model) = match chosen.as_deref() {
+        Some(qualified) => match qualified.split_once('/') {
+            Some((provider, model)) => (provider.to_string(), model.to_string()),
+            None => (String::new(), qualified.to_string()),
+        },
+        None => (String::new(), String::new()),
+    };
+
+    let provider = if cli_provider != "fixture" {
+        cli_provider.to_string()
+    } else if !settings_provider.is_empty() {
+        settings_provider
+    } else if let Some(provider) = settings.provider.as_deref().filter(|p| !p.is_empty()) {
+        provider.to_string()
+    } else {
+        cli_provider.to_string()
+    };
+
+    let model = if cli_model != crate::DEFAULT_MODEL {
+        cli_model.to_string()
+    } else if !settings_model.is_empty() {
+        settings_model
+    } else {
+        cli_model.to_string()
+    };
+
+    (provider, model)
+}
+
 fn build_provider_or_fallback(
     cfg: &AppConfig,
     scripted_turns: Vec<Vec<nini_ai::fixture::FixtureTurn>>,
@@ -733,7 +785,7 @@ impl nini_core::agent_hooks::AgentLoopHooks for LiveConfigHooks {
     }
 }
 
-pub(crate) async fn run_tui(cfg: AppConfig) -> Result<()> {
+pub(crate) async fn run_tui(mut cfg: AppConfig) -> Result<()> {
     use nini_tui::runtime::AgentDriver;
 
     // First run.
@@ -761,6 +813,16 @@ pub(crate) async fn run_tui(cfg: AppConfig) -> Result<()> {
     if let Some(t) = cfg.use_theme.as_deref() {
         settings.theme = Some(t.to_string());
     }
+
+    // v1.2: 主力模型单一真源 —— `settings.default_model`。此前只有 ACP 路径
+    // （`acp_backend`）读它，TUI 启动从不读：`/model` 切换会把模型写回这个字段
+    // （见 nini-tui runtime.rs），启动却没人读，裸启回退到内置占位默认。现在两个
+    // 入口共用 `resolve_startup_backend` 同一条规则：显式 `--provider`/`--model`
+    // 优先，否则取 `default_model` 的 provider/model 两半。
+    let (resolved_provider, resolved_model) =
+        resolve_startup_backend(&cfg.provider, &cfg.model, &settings);
+    cfg.provider = resolved_provider;
+    cfg.model = resolved_model;
 
     let scripted_turns = std::env::var("NINI_TUI_FIXTURE_TURNS")
         .ok()
@@ -796,6 +858,15 @@ pub(crate) async fn run_tui(cfg: AppConfig) -> Result<()> {
     // startup (v0.5 loaded once and threw the result away); now once.
     let (shared_cfg, skills_in_prompt) = build_tui_run_config(&settings, &cwd, &shared_tools, &cfg);
 
+    // v1.1: `task` — the delegation tool. It is added **per run**, inside the
+    // driver below, not here: the model a child must run is the one the user
+    // has selected *now* (`/model` may have moved since startup), and only
+    // the per-run `AgentSink` knows it. The same door serves the TUI and `-p`
+    // (see `demo::run_print` / `acp::build_session`) — a capability that
+    // exists in one entry and evaporates in another is the bug this file has
+    // fixed twice before.
+    let subagent_allowed = crate::subagent::allowed(&cfg);
+
     // v0.10 (R1e): a hook that re-syncs the live model into the loop.
     //
     // Pi does this from its session layer
@@ -810,12 +881,24 @@ pub(crate) async fn run_tui(cfg: AppConfig) -> Result<()> {
     // v0.16: clone the provider + tools for the workflow context before the
     // `move` closure takes ownership of the originals.
     let workflow_provider = shared_provider.clone();
-    let workflow_tools = shared_tools.clone();
+    // v0.17: workflow 工具集 = 内置八件套 + vision（调研/验收岗的感知通道）。
+    // 视觉工具不进主循环工具集，其岗位边界在 build_role_agent 里结构性过滤。
+    let workflow_tools = crate::tool_registry::build_workflow_tools(&cfg, &cwd);
+
+    // v0.17: build per-role providers from the ROLE_CONFIGS table.
+    let role_providers = build_role_providers(&user_models, &workflow_provider);
 
     let agent_driver: AgentDriver = Arc::new(move |user_msg, seed, sink, done| {
         let provider = shared_provider.clone();
-        let tools = shared_tools.clone();
+        let mut tools = shared_tools.clone();
         let cfg = shared_cfg.clone();
+        if subagent_allowed {
+            let live: crate::subagent::ModelResolver = {
+                let sink = sink.clone();
+                Arc::new(move || sink.current_model())
+            };
+            crate::subagent::add_tool(&mut tools, provider.clone(), &cfg, Some(live));
+        }
         // v0.10 (R1e): the hooks travel with the sink the runtime just
         // handed us, so the running loop can see model changes.
         let mut agent = Agent::with_hooks(
@@ -1046,8 +1129,56 @@ pub(crate) async fn run_tui(cfg: AppConfig) -> Result<()> {
         provider_error,
         workflow_provider,
         workflow_tools,
+        role_providers,
     )
     .await
+}
+
+/// v0.17：按岗位构造 provider。
+///
+/// 每个岗位的 provider 按 `agent_roles::ROLE_CONFIGS` 表里的 `provider` id
+/// 通过 `provider_factory::build_provider` 构造（调研/规划/验收走本地 8126，
+/// 编码岗走本地 8793）。构造失败的岗位回落到共享 provider，并在 stderr
+/// 说明原因——不静默吞掉，避免岗位静默走错模型。
+fn build_role_providers(
+    user_models: &nini_core::settings::ModelsJson,
+    fallback: &Arc<dyn Provider>,
+) -> nini_core::workflow::RoleProviders {
+    use nini_core::agent_roles::{all_configs, RoleKind};
+
+    let mut rp = nini_core::workflow::RoleProviders {
+        scout: None,
+        planner: fallback.clone(),
+        gate: fallback.clone(),
+        worker: fallback.clone(),
+        verifier: fallback.clone(),
+    };
+    for cfg in all_configs() {
+        match provider_factory::build_provider(
+            cfg.provider,
+            Vec::new(),
+            &[],
+            &[],
+            None,
+            Some(user_models),
+        ) {
+            Ok(p) => match cfg.role {
+                RoleKind::Scout => rp.scout = Some(p),
+                RoleKind::Planner => rp.planner = p,
+                RoleKind::Gate => rp.gate = p,
+                RoleKind::Worker => rp.worker = p,
+                RoleKind::Verifier => rp.verifier = p,
+                RoleKind::Auditor => {}
+            },
+            Err(e) => {
+                eprintln!(
+                    "nini: 岗位 {} 的 provider（{}）构造失败（{}），回落到共享 provider",
+                    cfg.role.as_str(), cfg.provider, e
+                );
+            }
+        }
+    }
+    rp
 }
 
 /// Run the TUI itself with the given `AgentDriver`. This is the part
@@ -1068,6 +1199,9 @@ async fn run_tui_bootstrap(
     // into WorkflowContext so /workflow can spawn the multi-agent pipeline.
     workflow_provider: std::sync::Arc<dyn Provider>,
     workflow_tools: nini_core::tool::ToolRegistry,
+    // v0.17: per-role providers (scout/planner/verifier/worker each may point
+    // at a different local model service).
+    role_providers: nini_core::workflow::RoleProviders,
 ) -> Result<()> {
     use nini_tui::run as run_tui_inner;
 
@@ -1180,6 +1314,9 @@ async fn run_tui_bootstrap(
             // multi-agent pipeline with the same provider and tools.
             state.workflow_ctx.provider = Some(workflow_provider.clone());
             state.workflow_ctx.tools = workflow_tools.clone();
+            // v0.17: seed per-role providers so each workflow role talks to its
+            // own configured model service.
+            state.workflow_ctx.role_providers = Some(role_providers.clone());
         },
         agent_driver,
         &cfg.model,
@@ -1676,7 +1813,63 @@ mod print_mode_tool_tests {
 }
 
 #[cfg(test)]
-/// 这条不变量：**整个测试二进制只有一把环境锁**。
+mod subagent_install_tests {
+    //! v1.1 — the `task` tool is registered by `subagent::install`, not by
+    //! `build_tools()`, because it needs a provider. That makes it the one
+    //! tool whose CLI filtering could silently not apply — the exact bug
+    //! `print_mode_tool_tests` exists to catch for the built-ins. Same four
+    //! switches, same meaning.
+    use super::*;
+    use std::sync::Arc;
+
+    fn tools_after_install(c: &AppConfig) -> Vec<String> {
+        let mut tools = build_run_tools(c, std::path::Path::new("/tmp"));
+        let provider: Arc<dyn nini_core::provider::Provider> =
+            Arc::new(nini_ai::fixture::FixtureProvider::text("echo", "x"));
+        let base = nini_core::RunConfig::new("echo");
+        crate::subagent::install(&mut tools, c, provider, &base);
+        tools.tools().map(|t| t.name().to_string()).collect()
+    }
+
+    #[test]
+    fn the_default_run_can_delegate() {
+        let names = tools_after_install(&AppConfig::for_tool_selection());
+        assert!(
+            names.contains(&"task".to_string()),
+            "missing task: {names:?}"
+        );
+        assert_eq!(names.len(), 9, "the eight built-ins plus task: {names:?}");
+    }
+
+    #[test]
+    fn exclude_tools_drops_task() {
+        let mut c = AppConfig::for_tool_selection();
+        c.exclude_tools = vec!["task".into()];
+        let names = tools_after_install(&c);
+        assert!(!names.contains(&"task".to_string()), "excluded: {names:?}");
+    }
+
+    #[test]
+    fn an_allowlist_that_omits_task_leaves_it_out() {
+        let mut c = AppConfig::for_tool_selection();
+        c.tools = vec!["bash".into()];
+        assert_eq!(tools_after_install(&c), vec!["bash".to_string()]);
+    }
+
+    #[test]
+    fn no_tools_and_no_builtins_stay_honoured() {
+        let mut no_tools = AppConfig::for_tool_selection();
+        no_tools.no_tools = true;
+        assert!(tools_after_install(&no_tools).is_empty());
+
+        let mut no_builtin = AppConfig::for_tool_selection();
+        no_builtin.no_builtin_tools = true;
+        assert!(tools_after_install(&no_builtin).is_empty());
+    }
+}
+
+#[cfg(test)]
+/// 这条不变量:**整个测试二进制只有一把环境锁**。
 ///
 /// `std::env::set_var` / `remove_var` 不是线程安全的。同一个二进制里如果有两把
 /// **互不排斥**的锁，两个 suite 就能同时改同一个环境块——一个在重建 environ，
@@ -2178,10 +2371,7 @@ mod context_files_tests {
     /// A fresh scratch root for one test, with HOME/agent dir pointed at
     /// it. The global env lock is held for the whole test.
     fn isolated(tag: &str) -> (std::sync::MutexGuard<'static, ()>, std::path::PathBuf) {
-        let root = std::env::temp_dir().join(format!(
-            "nini-cf-tests-{tag}-{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("nini-cf-tests-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let g = env_guard();
@@ -2216,7 +2406,11 @@ mod context_files_tests {
         write(&cwd.join("AGENTS.md"), "PROJECT-RULE");
         let cfg = AppConfig::for_tool_selection();
         let (files, _diag, _errors) = load_context_files_for_run(&cwd, false, &cfg);
-        assert_eq!(files.len(), 1, "project rule must be withheld without trust");
+        assert_eq!(
+            files.len(),
+            1,
+            "project rule must be withheld without trust"
+        );
         assert_eq!(files[0].content, "GLOBAL-RULE");
     }
 
@@ -2268,5 +2462,84 @@ mod context_files_tests {
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].content, "EXTRA-RULE");
         assert!(diag.iter().any(|d| d.contains("(explicit)")));
+    }
+}
+
+#[cfg(test)]
+mod startup_backend_tests {
+    //! v1.2: `settings.default_model` 是主力模型的单一真源，TUI 启动必须与
+    //! ACP 路径用同一条规则解析它。此前该字段在 TUI 里只写不读（`/model`
+    //! 切换会写回它），裸启动回退到内置占位默认。
+    //!
+    //! 本模块锁规则本身：显式参数优先，默认回落 `default_model` 两半。
+
+    use super::resolve_startup_backend;
+    use crate::DEFAULT_MODEL;
+    use nini_core::settings::Settings;
+
+    fn settings_with(default_model: Option<&str>) -> Settings {
+        Settings {
+            default_model: default_model.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn explicit_flags_beat_default_model() {
+        // 用户本次的问题场景：带显式 --provider/--model 启动时，
+        // settings 里的主力模型不得覆盖它。
+        let s = settings_with(Some(
+            "local-dsv4pro/DeepSeek-V4-Pro-Qwen3.5-4B-UNCENSORED-heretic",
+        ));
+        let (p, m) = resolve_startup_backend("xfyun", "spark-x2.6", &s);
+        assert_eq!(p, "xfyun");
+        assert_eq!(m, "spark-x2.6");
+    }
+
+    #[test]
+    fn defaults_take_default_model_halves() {
+        // 裸启动（fixture/DEFAULT_MODEL）：provider/model 两半都取自 default_model。
+        let s = settings_with(Some(
+            "local-dsv4pro/DeepSeek-V4-Pro-Qwen3.5-4B-UNCENSORED-heretic",
+        ));
+        let (p, m) = resolve_startup_backend("fixture", DEFAULT_MODEL, &s);
+        assert_eq!(p, "local-dsv4pro");
+        assert_eq!(m, "DeepSeek-V4-Pro-Qwen3.5-4B-UNCENSORED-heretic");
+    }
+
+    #[test]
+    fn no_default_model_keeps_builtin_defaults() {
+        let s = settings_with(None);
+        let (p, m) = resolve_startup_backend("fixture", DEFAULT_MODEL, &s);
+        assert_eq!(p, "fixture");
+        assert_eq!(m, DEFAULT_MODEL);
+    }
+
+    #[test]
+    fn bare_model_id_keeps_provider_default() {
+        // default_model 不带斜杠：只换模型，provider 不动。
+        let s = settings_with(Some("mimo-v2.6-flash"));
+        let (p, m) = resolve_startup_backend("fixture", DEFAULT_MODEL, &s);
+        assert_eq!(p, "fixture");
+        assert_eq!(m, "mimo-v2.6-flash");
+    }
+
+    #[test]
+    fn explicit_provider_with_default_model_model() {
+        // 显式 provider + 默认模型：provider 用 cli 的，模型用 settings 的。
+        let s = settings_with(Some(
+            "local-dsv4pro/DeepSeek-V4-Pro-Qwen3.5-4B-UNCENSORED-heretic",
+        ));
+        let (p, m) = resolve_startup_backend("xfyun", DEFAULT_MODEL, &s);
+        assert_eq!(p, "xfyun");
+        assert_eq!(m, "DeepSeek-V4-Pro-Qwen3.5-4B-UNCENSORED-heretic");
+    }
+
+    #[test]
+    fn blank_default_model_is_ignored() {
+        let s = settings_with(Some("   "));
+        let (p, m) = resolve_startup_backend("fixture", DEFAULT_MODEL, &s);
+        assert_eq!(p, "fixture");
+        assert_eq!(m, DEFAULT_MODEL);
     }
 }
