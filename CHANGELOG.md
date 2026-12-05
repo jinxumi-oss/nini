@@ -53,6 +53,15 @@
   （`branchSummary` / `compactionSummary` → `summary.length`）。入口流里的一条分支摘要
   从此按其摘要文本计入切点预算。原先钉住「0 token」旧行为的测试改写为钉住新行为。
 
+**修复：含图会话 token 不再严重低估（收口 v1.0.3 记录的已知偏差）**
+
+- 图像在 nini 无独立变体（`ContentBlock` 仅 Text/ToolUse/ToolResult），Pi 图在转换层
+  降级为占位文本，此前按占位符字面长度计费（~41 字符 ≈ 10 token），比 Pi 的
+  `ESTIMATED_IMAGE_CHARS=4800`（1200 token）低估约 120 倍。现三个估算器
+  （`estimate_message_tokens` / `estimate_provider_messages_tokens` /
+  `estimate_legacy_message_tokens`）识别图像占位符并按 Pi 口径计费 1200 token。
+  补 3 条测试锁定图像占位符计费与普通文本不受影响。
+
 **质量门**
 
 - 2545 tests, all green。本版新增用例 32 条：子代理 13、注册过滤 4、错误文本 3、
