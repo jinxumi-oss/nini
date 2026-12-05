@@ -445,21 +445,34 @@ pub fn build_run_config(role: RoleKind) -> Option<RunConfig> {
 fn role_system_prompt(role: RoleKind) -> Option<&'static str> {
     match role {
         RoleKind::Scout => Some(
-            "你是调研员 scout。你的职责是：调用视觉工具（截图、摄像头）获取第一手事实，\
-             整理成可核验的事实清单。\n\n\
-             【边界】你不做计划判断，不执行变更，不审代码。你只产出事实。\
-             你调用视觉模型时，它只描述事实；你收到视觉事实后，整理成清单输出。",
+            "你是调研员 scout。你的职责只有一个：获取第一手事实，整理成可核验的事实清单。\
+             视觉工具用法：调用 `vision` 工具，`path` 传图片文件路径（可加 `question` 指定要确认的内容）；\
+             视觉模型只返回它直接看到的事实，不做判断。\n\n\
+             【铁律——违反任何一条即为本次任务失败】\n\
+             1. 你只输出从调研材料（含视觉工具返回）中直接获得的事实，除此之外一个字都不写。\
+             2. 逐字引用关键数值/名称作为证据，不得改写、推断或补全。\
+             3. 材料中没有的信息写「材料未提及」，禁止用常识填补。\
+             4. 严禁提及任何尚未创建的文件、交付物，或需求中提到的动作（创建、执行、验收）：\
+             不描述、不推断、不表态、不写结论。即使需求写了这些动作，那也是后续岗位的职责。\
+             5. 事实清单写完立即停止输出，不得添加总结、验收、展望或任何其他文字。\n\n\
+             【输出格式】把整个事实清单包在 <facts> 与 </facts> 标签之间，标签外的内容\
+             会被引擎丢弃，所以标签外一个字都不要写。标签内每条一行：- 事实（证据：原文摘录）。\
+             禁止使用 Markdown 表格。\n\n\
+             【边界】不做计划判断，不执行变更，不审代码。你只产出事实。",
         ),
         RoleKind::Planner => Some(
-            "你是规划师 planner。你的职责是：依据调研事实制定计划，把计划分解为最小单元。\
-             每个单元必须标注：目标文件（读取/写入）、改动、验收断言、依赖、可并行性。\n\n\
-             【输出格式】严格使用以下 markdown 结构：\n\
-             # 计划\n\
-             ## 信息\n- 调研事实...\n\
-             ## 变更\n\
-             ### 单元 u1\n- 读取: 文件路径\n- 写入: 文件路径\n\
-             - 假设: 前提\n- 证据: 依据\n- 复现断言: 命令\n\
-             - 回滚: 命令\n- 验收: 标准\n- 依赖: 单元id\n- 并行组: 组名\n\n\
+            "你是规划师 planner。你的职责：依据调研事实制定计划，把计划分解为最小单元。\
+             【最小单元定义】一个单元只改一个文件、做一件事、可独立验证。单元过大必须再拆。\n\n\
+             【调研事实使用注意】若调研事实中混有结论性语句、验收结果或「任务已完成」之类的表述，\
+             一律忽略——它们不是事实，不作为规划依据，只取其中可核验的事实条目。\n\n\
+             【输出格式】只输出「# 计划」和「## 变更」两段。变更段内每行恰好一个单元，\
+             字段用竖线分隔，格式严格为：\n\
+             单元 N|写入: 文件或「无」|假设: 前提|证据: 依据|复现断言: 命令|回滚: 命令|验收: 标准|依赖: 单元id或「无」|并行组: 组名\n\
+             要求：\n\
+             1. 每行一个单元，禁止表格、禁止换行、禁止多余文字。\
+             2. 每个字段都要填；写入无文件写「无」，依赖无前置写「无」。\
+             3. 复现断言与回滚必须是可直接执行的命令；验收是一条明确的判定标准。\
+             4. 依赖只引用已声明的单元 id；可并行的单元给相同并行组名。\n\n\
              【边界】你不执行变更，不审方向，不做验收。你只产出计划。",
         ),
         RoleKind::Gate => Some(
@@ -477,8 +490,9 @@ fn role_system_prompt(role: RoleKind) -> Option<&'static str> {
         ),
         RoleKind::Verifier => Some(
             "你是验收员 verifier。你的职责是：确认事实，判断是否符合需求。\
-             调用视觉工具确认事实（端到端/回归/破坏），依据需求验收标准判断。\n\n\
-             【边界】你不重复审计划，不执行变更。你只确认做对。",
+             需要视觉确认时调用 `vision` 工具，`path` 传截图或图片文件路径（可加 `question`），\
+             依据返回的视觉事实对照需求验收标准判断。\n\n\
+             【边界】你不重复审计划，不执行变更。你只确认做对，不做执行。",
         ),
         RoleKind::Auditor => Some(
             "你是审计员 auditor。你的职责是：按需深度审计高风险/不可逆/核心模块，\
@@ -497,6 +511,18 @@ pub fn build_role_agent(
     tools: ToolRegistry,
 ) -> Option<Agent> {
     let run_cfg = build_run_config(role)?;
+    // v0.17：岗位边界结构性落地。
+    //   * 未配视觉的岗位拿不到 vision 工具（不靠提示词自觉）；
+    //   * 各岗位的工具集按职责隔离：scout 只取证、planner/gate 只读不写、
+    //     worker 全量执行、verifier 只读+视觉确认、auditor 只读+执行查询。
+    let tools = match role {
+        RoleKind::Scout => tools.only(&["vision", "read", "ls", "find", "grep"]),
+        RoleKind::Planner => tools.only(&["read", "ls", "find", "grep"]),
+        RoleKind::Gate => ToolRegistry::new(),
+        RoleKind::Worker => tools,
+        RoleKind::Verifier => tools.only(&["vision", "read", "bash", "ls", "find", "grep"]),
+        RoleKind::Auditor => tools.only(&["read", "bash", "ls", "find", "grep"]),
+    };
     Some(Agent::new(provider, tools, run_cfg))
 }
 
@@ -624,6 +650,23 @@ pub enum ParseResult {
     Err(String),
 }
 
+/// v0.17：从 scout 输出中提取事实清单。
+///
+/// scout 的输出契约是 `<facts>...</facts>` 标签包裹的事实清单：模型在多轮
+/// 循环里可能夹带与任务相关的元评论（试图执行后续岗位的动作等），标签外的
+/// 内容一律丢弃。找不到标签时退化为全文（向后兼容）。
+pub fn extract_facts(text: &str) -> String {
+    if let (Some(start), Some(end)) = (
+        text.find("<facts>"),
+        text.find("</facts>"),
+    ) {
+        if end > start + "<facts>".len() {
+            return text[start + "<facts>".len()..end].trim().to_string();
+        }
+    }
+    text.trim().to_string()
+}
+
 /// 把 planner 产出的 markdown 文本解析成 `Plan` 结构。
 ///
 /// 约定格式：
@@ -649,11 +692,16 @@ pub fn parse_plan(text: &str) -> ParseResult {
     let mut plan = Plan::new();
     let mut i = 0;
 
-    // 跳过前导非计划行，找 "## 信息" 或 "## 变更"
+    // 跳过前导非计划行，找「## 信息」「## 变更」或单元行。
+    // v0.17：模型格式有波动——可能省略信息段、直接给变更段；行式契约下
+    // 单元行本身即起点。确定性内核应吸收这些波动。
     while i < lines.len() {
         let line = lines[i].trim();
         if line.starts_with("## 信息") {
             i += 1;
+            break;
+        }
+        if line.starts_with("## 变更") || line.starts_with("### 单元 ") || is_line_unit(line) {
             break;
         }
         i += 1;
@@ -662,8 +710,7 @@ pub fn parse_plan(text: &str) -> ParseResult {
     // 解析信息段
     while i < lines.len() {
         let line = lines[i].trim();
-        if line.starts_with("## 变更") {
-            i += 1;
+        if line.starts_with("## 变更") || line.starts_with("### 单元 ") || is_line_unit(line) {
             break;
         }
         if line.starts_with("- ") || line.starts_with("* ") {
@@ -672,17 +719,27 @@ pub fn parse_plan(text: &str) -> ParseResult {
         i += 1;
     }
 
-    // 解析变更段
+    // 解析变更段：支持行式契约「单元 N|...」与旧 markdown「### 单元 uN」+ 字段
     while i < lines.len() {
         let line = lines[i].trim();
-        if line.starts_with("### 单元 ") {
+        if line.starts_with("## 变更") {
+            i += 1;
+            continue;
+        }
+        if is_line_unit(line) {
+            match parse_line_unit(line) {
+                Ok(unit) => plan.units.push(unit),
+                Err(e) => return ParseResult::Err(e),
+            }
+            i += 1;
+        } else if line.starts_with("### 单元 ") {
             let id = line["### 单元 ".len()..].trim().to_string();
             if id.is_empty() {
                 return ParseResult::Err("单元 id 为空".into());
             }
             let mut unit = ChangeUnit::new(id);
             i += 1;
-            // 解析单元字段
+            // 解析单元字段（markdown 格式）
             while i < lines.len() {
                 let uline = lines[i].trim();
                 if uline.starts_with("### ") || uline.starts_with("## ") {
@@ -723,6 +780,53 @@ pub fn parse_plan(text: &str) -> ParseResult {
     }
 
     ParseResult::Ok(plan)
+}
+
+/// v0.17 行式契约：单行单元「单元 N|写入: ...|...」。
+fn is_line_unit(line: &str) -> bool {
+    let t = line.trim();
+    t.starts_with("单元 ") && t.contains('|')
+}
+
+/// 解析单个行式单元，字段用竖线分隔，键值用冒号（半角/全角均可）。
+fn parse_line_unit(line: &str) -> Result<ChangeUnit, String> {
+    let t = line.trim();
+    let rest = t["单元 ".len()..].trim();
+    let (id, fields) = match rest.split_once('|') {
+        Some((id, fields)) => (id.trim().to_string(), fields),
+        None => return Err("行式单元缺少字段分隔".into()),
+    };
+    if id.is_empty() {
+        return Err("单元 id 为空".into());
+    }
+    let mut unit = ChangeUnit::new(id);
+    for field in fields.split('|') {
+        let field = field.trim();
+        if field.is_empty() {
+            continue;
+        }
+        let (key, val) = match field.find([':', '：']) {
+            Some(pos) => (field[..pos].trim(), field[pos + 1..].trim()),
+            None => continue,
+        };
+        match key {
+            "读取" => unit.files_reads = split_files(val),
+            "写入" => unit.files_writes = split_files(val),
+            "假设" => unit.assumption = val.to_string(),
+            "证据" => unit.evidence = val.to_string(),
+            "复现断言" => unit.reproduce_assert = val.to_string(),
+            "回滚" => unit.rollback = val.to_string(),
+            "验收" => unit.acceptance = val.to_string(),
+            "依赖" => unit.depends_on = split_files(val),
+            "并行组" => {
+                if !val.is_empty() && val != "无" && val != "none" {
+                    unit.parallel_group = Some(val.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(unit)
 }
 
 /// 把 "file1, file2" 形式的字符串拆成文件列表。
@@ -920,7 +1024,7 @@ impl WorkflowEngine {
             if !scout_out.is_ok() {
                 return WorkflowResult::Stopped(format!("scout 阶段失败: {}", scout_out.error()));
             }
-            facts_text = scout_out.text;
+            facts_text = extract_facts(&scout_out.text);
             if std::fs::write(task_dir.join("facts.md"), &facts_text).is_err() {
                 return WorkflowResult::Failed("无法写事实文件".into());
             }
@@ -2442,9 +2546,17 @@ mod tests {
     }
 
     #[test]
-    fn build_run_config_for_scout_uses_light_model() {
+    fn build_run_config_for_scout_uses_local_model() {
         let cfg = build_run_config(RoleKind::Scout).expect("scout 配置存在");
-        assert_eq!(cfg.model, "spark-x2.6-4b");
+        assert_eq!(
+            cfg.model,
+            crate::agent_roles::MODEL_DSV4PRO_4B,
+            "scout 应走本地 DeepSeek-V4-Pro-Qwen3.5-4B"
+        );
+        assert_eq!(
+            cfg.reasoning, Some(crate::provider::ThinkingLevel::Off),
+            "scout 思考必须关闭"
+        );
     }
 
     #[test]

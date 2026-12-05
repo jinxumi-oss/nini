@@ -9,9 +9,10 @@
 
 use std::sync::Arc;
 
+use crate::app::AppConfig;
 use nini_core::tool::{Tool, ToolRegistry};
 use nini_tools::{
-    BashTool, EditTool, FindTool, GrepTool, LsTool, MoliFetchTool, ReadTool, WriteTool,
+    BashTool, EditTool, FindTool, GrepTool, LsTool, MoliFetchTool, ReadTool, VisionTool, WriteTool,
 };
 
 /// Register all built-in tools in their canonical order.
@@ -38,6 +39,27 @@ pub(crate) fn build_tools() -> ToolRegistry {
     reg.register_mut(ls);
     reg.register_mut(moli_fetch);
     reg
+}
+
+/// v0.17：workflow 专用工具集 = 内置八件套 + `vision`（调研/验收岗位的感知通道）。
+///
+/// `vision` 只进 workflow 工具集，不进主循环工具集（`build_tools`）——
+/// 它的使用边界由岗位配置的 `vision_enabled` 决定，在
+/// `workflow::build_role_agent` 里按岗位结构性过滤。
+pub(crate) fn build_workflow_tools(cfg: &AppConfig, cwd: &std::path::Path) -> ToolRegistry {
+    let vision: Arc<dyn Tool> = Arc::new(VisionTool::new());
+    let mut reg = build_tools();
+    reg.register_mut(vision);
+    nini_core::trust_gate::apply_project_trust(
+        filter_tools(
+            reg,
+            &cfg.tools,
+            &cfg.exclude_tools,
+            cfg.no_tools,
+            cfg.no_builtin_tools,
+        ),
+        cwd,
+    )
 }
 
 /// Apply CLI tool filtering (`--tools`, `--exclude-tools`, `--no-tools`,
@@ -119,6 +141,15 @@ mod tests {
         ] {
             assert!(names.contains(&n), "missing tool: {n}");
         }
+    }
+
+    #[test]
+    fn build_workflow_tools_adds_vision() {
+        let cfg = crate::app::AppConfig::for_tool_selection();
+        let reg = build_workflow_tools(&cfg, std::path::Path::new("/tmp"));
+        let names: Vec<&str> = reg.tools().map(|t| t.name()).collect();
+        assert_eq!(names.len(), 9, "workflow 工具集应为 9 件（8 内置 + vision）");
+        assert!(names.contains(&"vision"), "workflow 工具集必须含 vision");
     }
 
     #[test]

@@ -17,6 +17,7 @@ pub mod operations;
 pub mod procgroup;
 pub mod read;
 pub mod truncate;
+pub mod vision;
 pub mod write;
 
 pub use bash::BashTool;
@@ -27,4 +28,5 @@ pub use ls::LsTool;
 pub use moli_fetch::MoliFetchTool;
 pub use nini_core::tool::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry, ToolSpec};
 pub use read::ReadTool;
+pub use vision::VisionTool;
 pub use write::WriteTool;

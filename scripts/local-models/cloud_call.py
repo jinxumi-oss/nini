@@ -15,7 +15,7 @@ nini 云端岗位调用客户端（限流器封装）
 import argparse, json, time, threading, urllib.request, urllib.error, sys
 
 # 讯飞 spark-x2.6（anthropic-messages）
-XF_KEY = "ak-9622015c79ddeacd648984ce678c7798"
+XF_KEY = "ak-f542dd4a5fb487aeae8657a3940d6a49"
 XF_URL = "https://maas-api.cn-huabei-1.xf-yun.com/anthropic/v1/messages"
 # sapis mimo-v2.6-flash（openai-completions）
 SAPIS_KEY = "sk-sAdBNMI3YyXjzqpUksIdpoSEb3iAIRfHZc49GJQLkrOfVObb"
