@@ -253,7 +253,6 @@ impl SubagentTool {
             let mut failure: Option<String> = None;
             let mut failure_kind: Option<FailureKind> = None;
             let mut charged: u64 = 0;
-            let mut budget_breached = false;
             let mut stream = std::pin::pin!(agent.run(AgentMessage::user(task.to_string())));
             while let Some(event) = stream.next().await {
                 match event {
@@ -266,7 +265,6 @@ impl SubagentTool {
                                 + u64::from(usage.cache_read_tokens));
                         if let Some(limit) = max_input_tokens {
                             if charged > u64::from(limit) {
-                                budget_breached = true;
                                 failure = Some(format!(
                                     "subagent exceeded its input-token budget: charged {charged} > {limit} (aborted)"
                                 ));
