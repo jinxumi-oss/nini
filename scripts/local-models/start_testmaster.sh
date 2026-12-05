@@ -3,7 +3,7 @@
 # 端口 8794，OpenAI 兼容
 set -euo pipefail
 
-MODEL="/home/jin/models/testmaster/unit-test-model-q4_k_m.gguf"
+MODEL="/home/jin/models/unit-test-model/unit-test-model-q4_k_m.gguf"
 PORT="${1:-8794}"
 
 if [[ ! -f "$MODEL" ]]; then

@@ -32,7 +32,15 @@ pub(crate) fn settings_to_system_prompt(
     skills_prompt: &str,
     context_files: &[nini_core::context_files::ContextFile],
 ) -> String {
-    settings_to_system_prompt_with(settings, cwd, tools, skills_prompt, context_files, None, None)
+    settings_to_system_prompt_with(
+        settings,
+        cwd,
+        tools,
+        skills_prompt,
+        context_files,
+        None,
+        None,
+    )
 }
 
 /// The assembler, with the CLI overrides Pi has and the context files
@@ -84,7 +92,9 @@ pub(crate) fn settings_to_system_prompt_with(
     // Pi's `buildSystemPrompt` puts `contextFiles` (custom and default
     // branches alike), so a custom `--system-prompt` still carries the
     // rules.
-    s.push_str(&nini_core::context_files::format_context_files_for_prompt(context_files));
+    s.push_str(&nini_core::context_files::format_context_files_for_prompt(
+        context_files,
+    ));
     s.push_str(skills_prompt);
     // v0.10.8 (T3): **工具段不再在这里拼**。
     //
@@ -131,9 +141,8 @@ mod tests {
     fn system_prompt_includes_identity_and_tools() {
         let s = Settings::default();
         let tools = ToolRegistry::new();
-        let prompt = settings_to_system_prompt(
-            &s, std::path::Path::new("/tmp/proj"), &tools, "", &[]
-        );
+        let prompt =
+            settings_to_system_prompt(&s, std::path::Path::new("/tmp/proj"), &tools, "", &[]);
         assert!(prompt.contains("Pi-compatible Rust coding agent"));
         // v0.8.6: hardcoded "Available tools: ..." line replaced with
         // the snippet+guidelines sections from the live registry.
@@ -146,9 +155,8 @@ mod tests {
         let s = Settings::default();
         let skills = "\n\n[Skills] foo, bar";
         let tools = ToolRegistry::new();
-        let prompt = settings_to_system_prompt(
-            &s, std::path::Path::new("/tmp/proj"), &tools, skills, &[]
-        );
+        let prompt =
+            settings_to_system_prompt(&s, std::path::Path::new("/tmp/proj"), &tools, skills, &[]);
         assert!(prompt.ends_with(skills));
     }
 
@@ -159,9 +167,8 @@ mod tests {
         s.model = Some("claude-opus".into());
         s.thinking_level = Some("high".into());
         let tools = ToolRegistry::new();
-        let prompt = settings_to_system_prompt(
-            &s, std::path::Path::new("/tmp/proj"), &tools, "", &[]
-        );
+        let prompt =
+            settings_to_system_prompt(&s, std::path::Path::new("/tmp/proj"), &tools, "", &[]);
         assert!(prompt.contains("Default provider: anthropic"));
         assert!(prompt.contains("Default model: claude-opus"));
         assert!(prompt.contains("Thinking level: high"));
@@ -359,7 +366,9 @@ mod tests {
             None,
         );
         let base = prompt.find("CUSTOM-BASE").expect("custom base present");
-        let context = prompt.find("<project_context>").expect("context block present");
+        let context = prompt
+            .find("<project_context>")
+            .expect("context block present");
         let skill = prompt.find("SKILLS-MARKER").expect("skills block present");
         assert!(base < context, "rules must come after the base");
         assert!(context < skill, "rules must come before the skills block");
