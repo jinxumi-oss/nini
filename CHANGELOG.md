@@ -45,6 +45,14 @@
   而 flush 是从内存会话整体重写文件——重命名 → 发一条消息 → 新名字就没了。现在当前会话的改名交给
   运行时写进内存会话并 flush，其它会话仍是直接追加。
 
+**修复：分支摘要计入 token（收口 v1.0.3 记录的已知偏差）**
+
+- `BranchSummary` 的摘要此前对切点预算贡献 **0 token**（v1.0.3 记录的已知偏差：Pi 计、
+  nini 不计）。现 `estimate_entry_tokens` 对分支摘要与压缩摘要同等处理——按文本经
+  `estimate_string_tokens` 计数，对齐 Pi 的 `compaction.ts:302-306`
+  （`branchSummary` / `compactionSummary` → `summary.length`）。入口流里的一条分支摘要
+  从此按其摘要文本计入切点预算。原先钉住「0 token」旧行为的测试改写为钉住新行为。
+
 **质量门**
 
 - 2545 tests, all green。本版新增用例 32 条：子代理 13、注册过滤 4、错误文本 3、

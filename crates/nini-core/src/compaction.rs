@@ -179,21 +179,23 @@ pub fn is_cjk(c: char) -> bool {
 /// - **Thinking.** Same reason: `provider::ContentBlock` has no
 ///   thinking variant. An imported Pi thinking block is carried as plain
 ///   text (`crate::legacy_from_block`), so it is counted — as text.
-/// - **`EntryType::BranchSummary` summaries — known deviation.**
+/// - **`EntryType::BranchSummary` summaries — counted (deviation resolved).**
 ///   Pi counts them (`references/spec-v0.85.1/compaction/compaction.ts:302-306`:
-///   `branchSummary` / `compactionSummary` → `summary.length`); nini does
-///   not (yet). Consequence: a branch summary in the entry stream costs
-///   0 tokens to the cut-point budget. **Open question** — whether to
-///   count it is undecided; a test pins the current behaviour.
+///   `branchSummary` / `compactionSummary` → `summary.length`); nini now
+///   counts a branch summary exactly as a compaction summary — as text — so a
+///   branch summary in the entry stream costs its summary text to the cut-point
+///   budget (previously 0, a known deviation now closed).
 ///
 /// Pi reference: `references/spec-v0.85.1/compaction/compaction.ts:270-310`
 /// (`estimateTokens`).
 fn estimate_entry_tokens(entry: &Entry) -> u32 {
     if let Some(msg) = &entry.message {
         estimate_legacy_message_tokens(msg)
-    } else if entry.entry_type == crate::EntryType::Compaction {
+    } else if entry.entry_type == crate::EntryType::Compaction
+        || entry.entry_type == crate::EntryType::BranchSummary
+    {
         // `references/spec-v0.85.1/compaction/compaction.ts:302-306`:
-        // the summary text counts.
+        // both `compactionSummary` and `branchSummary` count `summary.length`.
         estimate_string_tokens(entry.summary.as_deref().unwrap_or(""))
     } else {
         0
@@ -362,8 +364,8 @@ pub fn estimate_legacy_message_tokens(msg: &AgentMessage) -> u32 {
 /// compaction summaries).
 ///
 /// Sums `estimate_entry_tokens` over the slice, so it is on the
-/// compaction budget's scale. Branch summaries are **not** included —
-/// see `estimate_entry_tokens` for that known deviation.
+/// compaction budget's scale. Both compaction summaries and branch
+/// summaries are included — each counted as its summary text.
 pub fn estimate_entries_tokens(entries: &[Entry]) -> u32 {
     entries.iter().map(estimate_entry_tokens).sum()
 }
@@ -1275,12 +1277,12 @@ mod tests {
     }
 
     #[test]
-    fn estimate_entries_ignores_branch_summary_entries() {
-        // KNOWN DEVIATION (undecided): Pi counts branch-summary text
-        // (`references/spec-v0.85.1/compaction/compaction.ts:302-306`),
-        // nini does not — a branch summary costs 0 tokens to the
-        // cut-point budget. This test pins the *current* behaviour; if
-        // branch summaries ever start counting, this test must change.
+    fn estimate_entries_counts_branch_summary_entries() {
+        // Pi counts branch-summary text
+        // (`references/spec-v0.85.1/compaction/compaction.ts:302-306`), and
+        // nini now counts it the same as a compaction summary — as text,
+        // with no role base. A branch summary contributes its summary text
+        // to the cut-point budget (previously a known deviation: 0 tokens).
         let branch_entry = Entry {
             id: "b0".into(),
             parent_id: None,
@@ -1288,12 +1290,12 @@ mod tests {
             timestamp: 0,
             entry_type: EntryType::BranchSummary,
             message: None,
-            summary: Some("x".repeat(100).into()), // would be 25 tokens
+            summary: Some("x".repeat(100).into()), // 25 tokens
             from_id: None,
             custom_type: None,
             data: None,
         };
-        assert_eq!(estimate_entries_tokens(&[branch_entry]), 0);
+        assert_eq!(estimate_entries_tokens(&[branch_entry]), 25);
     }
 
     #[test]
