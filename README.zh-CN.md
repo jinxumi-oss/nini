@@ -15,9 +15,9 @@ TypeScript AI coding agent）的 **Rust 重写版**：同样的 `~/.pi/agent` �
 
 [English](README.md) | **简体中文**
 
-[![Status](https://img.shields.io/badge/status-v1.0.3-green)](https://github.com/jinxumi-oss/nini/releases)
+[![Status](https://img.shields.io/badge/status-v1.2.0-green)](https://github.com/jinxumi-oss/nini/releases)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-2495%20passing-green)](https://github.com/jinxumi-oss/nini/actions)
+[![Tests](https://img.shields.io/badge/tests-2545%20passing-green)](https://github.com/jinxumi-oss/nini/actions)
 [![Rust](https://img.shields.io/badge/rust-1.85%2B-orange)](https://www.rust-lang.org)
 
 nini 是 [Pi](https://github.com/earendil-works/pi)（Mario Zechner 写的
@@ -86,7 +86,7 @@ nini 里的任何错误都由我们自己承担，与 Pi 无关。如果 Pi 上�
 
 - **单个 6.7 MiB 可执行文件**（压缩后 2.5 MB），取代一整套 Node.js 工具链
 - **无授权附加条款**——纯 MIT，不像某些带着 OpenAI/Anthropic 再分发限制的分支
-- **2495 个单元 + 集成测试**，含基于属性的 SSE 模糊测试，以及会真的拉起
+- **2545 个单元 + 集成测试**，含基于属性的 SSE 模糊测试，以及会真的拉起
   HTTP 服务器的端到端线格式测试
 - **内置工具可扩展**——bash、read、write、edit、grep、find
 - **流式 TUI**，带斜杠命令自动补全
@@ -365,6 +365,11 @@ session JSONL。
   （对照物是 Pi 自己的工具定义在**运行时**的转储，见
   `references/pi-0.85.1/tool-contracts.json`）。唯一的例外是 **`powershell`**
   （Pi 里是 Windows 专用），nini 不提供；POSIX 下由 `bash` 覆盖同样的场景
+- **在这 8 个之上，nini 自己多一个 `task` 工具**（v1.1）——把一段自成一体的子任务
+  交给**独立上下文**的子代理，`tasks` 形态并发出最多 4 个，各自有墙钟上限（默认
+  600 s）与轮数上限（60 轮），子代理**拿不到 `task` 本身**所以不能再分派。这是
+  **nini 原生能力，不是 Pi 对齐项**（Pi 0.85.1 没有子代理），工具描述与 schema 见
+  `crates/nini-cli/src/subagent.rs`
 - **连按两次 Esc 会打开 tree 选择器**（`settings.json` 里的
   `double_escape_action`：`"tree"` 或 `"none"`）。Pi 的第三种取值 `"fork"`
   打开的是「历史用户消息选择器」——nini 没有对应物，所以它**出声说**
