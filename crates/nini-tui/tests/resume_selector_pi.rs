@@ -20,6 +20,7 @@
 use nini_tui::selector::SelectorState;
 use nini_tui::selectors::session::{SessionNameFilter, SessionScope, SessionSort};
 use nini_tui::selectors::SessionSelector;
+use nini_tui::state::AppState;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
@@ -98,9 +99,16 @@ fn the_scope_toggles_between_all_and_the_current_folder() {
     let dir = scratch("scope");
     std::env::set_var("NINI_AGENT_DIR", agent_dir(&dir));
     let name = cwd_name();
+    // The header has to name the folder nini is running in: the scope is
+    // decided by the session's own `cwd` (Pi's `sessionCwdMatches`), not by
+    // the directory its file happens to sit in.
+    let here = std::env::current_dir()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
     seed_session(
         &dir.join(format!("agent/sessions/{name}/mine.jsonl")),
-        "/tmp/mine",
+        &here,
         "u_mine",
         None,
         None,
@@ -774,6 +782,202 @@ fn the_resume_number_counts_the_rows_the_picker_shows() {
         state.session_state.session_path,
         Some(PathBuf::from(&items[0].value)),
         "`/resume 1` must load the session the picker's first row shows"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The session's **own** `cwd` decides which folder it belongs to.
+///
+/// `sessions/<dir name>/` keys a session by the last component of the
+/// project path, so `~/a/nini` and `~/b/nini` share one directory. The
+/// directory name therefore cannot answer "is this the folder I am in?" —
+/// the header can, and it is checked first.
+#[test]
+fn the_current_folder_scope_trusts_the_sessions_own_cwd() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = scratch("scope-cwd");
+    std::env::set_var("NINI_AGENT_DIR", agent_dir(&dir));
+    let name = cwd_name();
+    let here = std::env::current_dir()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+
+    // Same directory on disk, but written in the folder nini is not in.
+    seed_session(
+        &dir.join(format!("agent/sessions/{name}/theirs.jsonl")),
+        "/tmp/some-other-project",
+        "u_theirs",
+        None,
+        None,
+        Some("someone else's work"),
+    );
+    seed_session(
+        &dir.join(format!("agent/sessions/{name}/ours.jsonl")),
+        &here,
+        "u_ours",
+        None,
+        None,
+        Some("our work"),
+    );
+    // A directory that says nothing (an older file): the path decides.
+    seed_session(
+        &dir.join("agent/sessions/elsewhere/old.jsonl"),
+        "",
+        "u_old",
+        None,
+        None,
+        Some("old work"),
+    );
+
+    let mut sel = SessionSelector::all_sessions();
+    assert_eq!(labels(&sel).len(), 3, "all three sessions are listed");
+    sel.toggle_scope();
+    assert_eq!(sel.scope(), SessionScope::Current);
+    let shown = labels(&sel);
+    assert_eq!(
+        shown.len(),
+        1,
+        "only the session whose header names this folder belongs here: {shown:?}"
+    );
+    assert!(
+        shown[0].contains("our work"),
+        "the folder's own session must be the one left: {shown:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Without a header `cwd` the project directory is the fallback — and it is
+/// the *whole* directory that is compared, not any path component that
+/// happens to carry the folder's name.
+#[test]
+fn without_a_header_cwd_the_project_directory_decides() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = scratch("scope-dir");
+    std::env::set_var("NINI_AGENT_DIR", agent_dir(&dir));
+    let name = cwd_name();
+
+    seed_session(
+        &dir.join(format!("agent/sessions/{name}/fallback.jsonl")),
+        "",
+        "u_fallback",
+        None,
+        None,
+        Some("in the project directory"),
+    );
+    seed_session(
+        &dir.join(format!("agent/sessions/elsewhere/{name}/cwdshaped.jsonl")),
+        "",
+        "u_cwdshaped",
+        None,
+        None,
+        Some("a path that merely carries the name"),
+    );
+
+    let mut sel = SessionSelector::all_sessions();
+    sel.toggle_scope();
+    let shown = labels(&sel);
+    assert_eq!(
+        shown.len(),
+        1,
+        "a path component equal to the folder's name is not the folder: {shown:?}"
+    );
+    assert!(shown[0].contains("in the project directory"), "{shown:?}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Renaming the session nini has **open** has to go through the live
+/// session.
+///
+/// The picker's direct file append is erased by the next flush (a flush
+/// rewrites the file from the in-memory session), so the open session's
+/// rename is handed to the runtime instead. The other sessions keep the
+/// direct append.
+#[test]
+fn renaming_the_open_session_is_handed_to_the_live_session() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = scratch("rename-open");
+    std::env::set_var("NINI_AGENT_DIR", agent_dir(&dir));
+    let path = dir.join("agent/sessions/proj/20260101-000000_bb.jsonl");
+    seed_session(&path, "/tmp/proj", "u_open", None, None, Some("before"));
+    let other = dir.join("agent/sessions/proj/20260101-000000_cc.jsonl");
+    seed_session(
+        &other,
+        "/tmp/proj",
+        "u_closed",
+        None,
+        None,
+        Some("untouched"),
+    );
+
+    // ---- the open session -------------------------------------------------
+    let mut state = AppState::new("test-model");
+    state.session_load(path.clone()).expect("the session loads");
+
+    let mut sel = SessionSelector::all_sessions().with_current_session(Some(path.clone()));
+    // Rows are ordered by mtime; pick the open one by path, not by index.
+    let items = sel.state_items();
+    let idx = items
+        .iter()
+        .position(|i| i.value == path.to_string_lossy())
+        .expect("the open session is listed");
+    sel.state_set_selected(idx);
+    assert_eq!(sel.state_selected(), idx);
+    assert!(sel.start_rename());
+    for c in "after".chars() {
+        sel.rename_push(c);
+    }
+    assert!(sel.commit_rename());
+    assert!(
+        sel.take_pending_rename().is_some(),
+        "the open session's rename waits for the runtime"
+    );
+    assert!(
+        !std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("\"after\""),
+        "the picker must not append to a file that the next flush rewrites"
+    );
+
+    // What the runtime does with it.
+    state.session_apply_rename(&path, "after");
+    let entries = {
+        let arc = state.session_state.session.clone().unwrap();
+        let guard = nini_tui::state::lock_session(&arc);
+        guard.entries.clone()
+    };
+    let renamed = entries.iter().any(|e| match e {
+        nini_core::SessionEntry::SessionInfo(info) => info.name == "after",
+        _ => false,
+    });
+    assert!(renamed, "the live session carries the new name");
+
+    // ---- a session nobody has open: the direct append is still right -----
+    let mut sel2 = SessionSelector::all_sessions().with_current_session(Some(path.clone()));
+    let items = sel2.state_items();
+    let idx = items
+        .iter()
+        .position(|i| i.value == other.to_string_lossy())
+        .expect("the closed session is listed");
+    sel2.state_set_selected(idx);
+    assert_eq!(sel2.state_selected(), idx);
+    assert!(sel2.start_rename());
+    for c in "closed-rename".chars() {
+        sel2.rename_push(c);
+    }
+    assert!(sel2.commit_rename());
+    assert!(
+        sel2.take_pending_rename().is_none(),
+        "a closed session needs no runtime"
+    );
+    assert!(
+        std::fs::read_to_string(&other)
+            .unwrap()
+            .contains("\"closed-rename\""),
+        "the closed session's rename lands in its file"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

@@ -1548,6 +1548,13 @@ pub fn handle_selector_key(
             match key.code {
                 crossterm::event::KeyCode::Enter => {
                     sess.commit_rename();
+                    // v1.2: renaming the **open** session cannot be written
+                    // to the file directly — every flush rewrites that file
+                    // from the live session, so the line would be erased.
+                    if let Some((path, name)) = sess.take_pending_rename() {
+                        let mut g = lock_state(shared);
+                        g.session_apply_rename(&path, &name);
+                    }
                 }
                 crossterm::event::KeyCode::Esc => {
                     sess.cancel_rename();
@@ -1756,10 +1763,11 @@ fn spawn_workflow(shared: &SharedState, done: Arc<Notify>, requirement: String) 
     let shared_arc = Arc::clone(shared);
 
     tokio::task::spawn(async move {
-        let (provider, tools) = {
+        let (provider, role_providers, tools) = {
             let g = lock_state(&shared_arc);
             (
                 g.workflow_ctx.provider.clone(),
+                g.workflow_ctx.role_providers.clone(),
                 g.workflow_ctx.tools.clone(),
             )
         };
@@ -1776,7 +1784,9 @@ fn spawn_workflow(shared: &SharedState, done: Arc<Notify>, requirement: String) 
         let work_dir = std::env::temp_dir().join("nini-workflow");
         let _ = std::fs::create_dir_all(&work_dir);
         let engine = WorkflowEngine::new(WorkflowConfig::new(&work_dir));
-        let providers = RoleProviders::shared(provider);
+        // v0.17: 优先使用按岗位的 provider（每个岗位连各自的模型服务）；
+        // 未配置时回落到共享 provider（旧行为）。
+        let providers = role_providers.unwrap_or_else(|| RoleProviders::shared(provider));
 
         let result = engine
             .run_pipeline_with_provider(&task_id, &requirement, providers, tools)
