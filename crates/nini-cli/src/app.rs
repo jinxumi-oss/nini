@@ -657,7 +657,7 @@ pub(crate) fn resolve_startup_backend(
     (provider, model)
 }
 
-fn build_provider_or_fallback(
+pub(crate) fn build_provider_or_fallback(
     cfg: &AppConfig,
     scripted_turns: Vec<Vec<nini_ai::fixture::FixtureTurn>>,
     user_models: &nini_core::settings::ModelsJson,
@@ -1140,7 +1140,7 @@ pub(crate) async fn run_tui(mut cfg: AppConfig) -> Result<()> {
 /// 通过 `provider_factory::build_provider` 构造（调研/规划/验收走本地 8126，
 /// 编码岗走本地 8793）。构造失败的岗位回落到共享 provider，并在 stderr
 /// 说明原因——不静默吞掉，避免岗位静默走错模型。
-fn build_role_providers(
+pub(crate) fn build_role_providers(
     user_models: &nini_core::settings::ModelsJson,
     fallback: &Arc<dyn Provider>,
 ) -> nini_core::workflow::RoleProviders {

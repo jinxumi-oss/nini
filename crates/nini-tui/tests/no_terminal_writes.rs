@@ -76,6 +76,13 @@ const STDOUT_WHITELIST: &[(&str, usize, &str)] = &[
         "`nini info` is a one-shot command: its output *is* the product, and it \
          never opens a TUI",
     ),
+    (
+        "crates/nini-cli/src/workflow_cmd.rs",
+        3,
+        "`nini workflow` is a one-shot command: it runs the unattended \
+         workflow and prints the final result, then exits. It never opens a \
+         TUI, so there is no painted frame to corrupt",
+    ),
 ];
 
 /// Files that may write to **stderr**, with the count and the reason.
@@ -127,6 +134,13 @@ const STDERR_WHITELIST: &[(&str, usize, &str)] = &[
          function so that a test can hold the print still and check that \
          the trust store's lock is *not* held while it happens (a blocked \
          print under the lock would stall every other tool call)",
+    ),
+    (
+        "crates/nini-cli/src/workflow_cmd.rs",
+        4,
+        "`nini workflow` is a one-shot command: error paths and the \
+         `Failed` result are diagnostics, printed on a path where the TUI \
+         is never started",
     ),
     // `crates/nini-core/src/project_trust.rs` used to be here: the trust
     // warning that produced the garbled screen was printed from
