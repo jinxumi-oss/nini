@@ -11,19 +11,21 @@ mod planner_debug {
 
     #[tokio::test]
     async fn planner_stage_debug() {
-        // 本测试是手动调试探针，不是单元测试：会真实调用 8126 的本地模型。
+        // 本测试是手动调试探针，不是单元测试：会真实调用岗位配置的模型
+        // （当前 planner = 讯飞 spark-x2.6-4b，provider 取自 agent_roles 单一真源）。
         // 只在显式开启（NINI_RUN_DEBUG_PROBES=1）时运行，否则跳过。这样常规
         // `cargo test` 既不会因 build_provider 对未知 provider process::exit(2)
         // （同套件 provider_factory 沙箱测试会竞争污染 NINI_AGENT_DIR）带崩二进制，
-        // 也不会在干净环境下真去调本地模型长时间阻塞。
+        // 也不会在干净环境下真去调模型长时间阻塞。
         if std::env::var_os("NINI_RUN_DEBUG_PROBES").is_none() {
             eprintln!("[planner_debug] 未开启 NINI_RUN_DEBUG_PROBES，跳过探针");
             return;
         }
         let user_models = load_user_models_json();
+        let planner_cfg = nini_core::agent_roles::get(RoleKind::Planner).expect("planner 岗位配置");
         let provider = crate::provider_factory::build_provider(
-            "local-dsv4pro", Vec::new(), &[], &[], None, Some(&user_models),
-        ).expect("dsv4pro provider 构造");
+            planner_cfg.provider, Vec::new(), &[], &[], None, Some(&user_models),
+        ).expect("planner 岗位 provider 构造");
 
         let mut reg = ToolRegistry::new();
         for t in [
@@ -39,7 +41,12 @@ mod planner_debug {
             reg.register_mut(t);
         }
 
-        let mut planner = build_role_agent(RoleKind::Planner, provider, reg)
+        let mut planner = build_role_agent(
+            RoleKind::Planner,
+            provider,
+            reg,
+            &std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
+        )
             .expect("planner agent 构建");
 
         let requirement = "任务需求：当前目录有一张图片 report.png，是一份服务器状态报告。\

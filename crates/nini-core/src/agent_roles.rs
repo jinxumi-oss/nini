@@ -10,23 +10,23 @@
 //!
 //! - **视觉模型**（`local-vision` / Qwen3-VL-4B）**只描述事实，不思考、不判断、
 //!   不做决策**。它是感知通道，输出视觉事实，传递给主模型。
-//! - **主模型**（`sapis` / mimo-v2.6-flash、`xfyun-maas` / spark-x2.6-4b）接收视觉事实，
+//! - **主模型**（`xfyun` / spark-x2.6-4b 担调研/规划/验收，spark-x2.6 担 gate/审计）接收视觉事实，
 //!   负责**思考、判断、决策、下达下一步**。
 //!
 //! # 模型与岗位分配
 //!
 //! | 岗位 | 主模型 | 思考档位 | 视觉 |
 //! |---|---|---|---|
-//! | scout | DeepSeek-V4-Pro-Qwen3.5-4B（本地） | Off | ✅ 必配（获取事实） |
-//! | planner | DeepSeek-V4-Pro-Qwen3.5-4B（本地） | Off | ❌ |
-//! | gate | spark-x2.6（xfyun-maas） | high | ❌ **明确不配** |
+//! | scout | spark-x2.6-4b（讯飞） | Off | ✅ 必配（获取事实） |
+//! | planner | spark-x2.6-4b（讯飞） | Off | ❌ |
+//! | gate | spark-x2.6（讯飞） | high | ❌ **明确不配** |
 //! | worker | Qwen3-Coder-30B（本地） | Off | ⚙️ 按需 |
-//! | verifier | DeepSeek-V4-Pro-Qwen3.5-4B（本地） | Off | ✅ 必配（确认事实） |
-//! | auditor | mimo-v2.6-flash（sapis） | medium | ❌ |
+//! | verifier | spark-x2.6-4b（讯飞） | Off | ✅ 必配（确认事实） |
+//! | auditor | spark-x2.6（讯飞） | medium | ❌ |
 //!
-//! 分配逻辑：调研/规划/验收三岗位用本地 DeepSeek-V4-Pro-Qwen3.5-4B（实测：思考必须关，
+//! 分配逻辑：调研/规划/验收三岗位用讯飞 spark-x2.6-4b（实测：思考必须关，
 //! 否则思考循环吃光预算产出空结果）；编码岗用本地 Qwen3-Coder-30B；gate 用 xfyun 的
-//! spark-x2.6（强推理，管对抗性方向审查）；auditor 用 mimo-v2.6-flash；视觉管「看」。
+//! spark-x2.6（强推理，管对抗性方向审查）；auditor 用 spark-x2.6 做深度审计；视觉管「看」。
 
 use crate::provider::ThinkingLevel;
 
@@ -101,17 +101,17 @@ pub struct RoleConfig {
 pub const PROVIDER_XFYUN: &str = "xfyun";
 /// 本地视觉模型 provider id（llama.cpp OpenAI 兼容端点）。
 pub const PROVIDER_LOCAL_VISION: &str = "local-vision";
-/// SAPIS 聚合端点 provider id（在 `~/.nini/agent/models.json` 中声明）。
+/// SAPIS 聚合端点 provider id（在 `~/.nini/agent/models.json` 中声明；当前无岗位使用，保留供回切）。
 pub const PROVIDER_SAPIS: &str = "sapis";
-/// 本地调研/规划/验收岗 provider id（llama.cpp OpenAI 兼容端点，端口 8126）。
+/// 本地调研/规划/验收岗 provider id（llama.cpp OpenAI 兼容端点，端口 8126；当前无岗位使用，保留供回切）。
 pub const PROVIDER_LOCAL_DSV4PRO: &str = "local-dsv4pro";
 /// 本地编码岗 provider id（llama.cpp OpenAI 兼容端点，端口 8793）。
 pub const PROVIDER_LOCAL_CODER: &str = "local-coder";
 
-/// 强推理主模型：SAPIS 聚合端点的 mimo-v2.6-flash，做"想和判"。
-pub const MODEL_MIMO_V26_FLASH: &str = "mimo-v2.6-flash";
-/// 讯飞星火主模型：spark-x2.6（强推理，gate 岗对抗性方向审查用）。
+/// 强推理主模型：讯飞星火 spark-x2.6，做"想和判"（gate 对抗审查 + auditor 深度审计）。
 pub const MODEL_SPARK_X26: &str = "spark-x2.6";
+/// 讯飞星火 4B 模型：spark-x2.6-4b（调研/规划/验收岗，思考必须关）。
+pub const MODEL_SPARK_X26_4B: &str = "spark-x2.6-4b";
 /// 本地视觉模型（Qwen3-VL-4B，只描述事实）。
 pub const MODEL_QWEN3_VL_4B: &str = "Qwen3VL-4B-Instruct-Q4_K_M.gguf";
 
@@ -125,8 +125,8 @@ pub static ROLE_CONFIGS: &[RoleConfig] = &[
     // ─── scout：调研取证，配视觉 ───
     RoleConfig {
         role: RoleKind::Scout,
-        provider: PROVIDER_LOCAL_DSV4PRO,
-        model: MODEL_DSV4PRO_4B,
+        provider: PROVIDER_XFYUN,
+        model: MODEL_SPARK_X26_4B,
         thinking: ThinkingLevel::Off,
         vision_enabled: true,
         vision_provider: Some(PROVIDER_LOCAL_VISION),
@@ -137,8 +137,8 @@ pub static ROLE_CONFIGS: &[RoleConfig] = &[
     // ─── planner：规划，不配视觉 ───
     RoleConfig {
         role: RoleKind::Planner,
-        provider: PROVIDER_LOCAL_DSV4PRO,
-        model: MODEL_DSV4PRO_4B,
+        provider: PROVIDER_XFYUN,
+        model: MODEL_SPARK_X26_4B,
         thinking: ThinkingLevel::Off,
         vision_enabled: false,
         vision_provider: None,
@@ -173,8 +173,8 @@ pub static ROLE_CONFIGS: &[RoleConfig] = &[
     // ─── verifier：验收，配视觉 ───
     RoleConfig {
         role: RoleKind::Verifier,
-        provider: PROVIDER_LOCAL_DSV4PRO,
-        model: MODEL_DSV4PRO_4B,
+        provider: PROVIDER_XFYUN,
+        model: MODEL_SPARK_X26_4B,
         thinking: ThinkingLevel::Off,
         vision_enabled: true,
         vision_provider: Some(PROVIDER_LOCAL_VISION),
@@ -185,8 +185,8 @@ pub static ROLE_CONFIGS: &[RoleConfig] = &[
     // ─── auditor：深度审计，按需，不配视觉 ───
     RoleConfig {
         role: RoleKind::Auditor,
-        provider: PROVIDER_SAPIS,
-        model: MODEL_MIMO_V26_FLASH,
+        provider: PROVIDER_XFYUN,
+        model: MODEL_SPARK_X26,
         thinking: ThinkingLevel::Medium,
         vision_enabled: false,
         vision_provider: None,
@@ -264,29 +264,29 @@ mod tests {
 
     #[test]
     fn strong_model_for_auditor_role() {
-        // 想和判的岗位中，auditor 仍用强模型 mimo-v2.6-flash；
-        // gate 已切换到 xfyun spark-x2.6（见 gate_uses_xfyun_spark_high_thinking），
-        // planner 已切换到本地 DeepSeek-V4-Pro-Qwen3.5-4B。
+        // 想和判的岗位中，auditor 用讯飞 spark-x2.6（深度审计）；
+        // gate 同用 spark-x2.6（见 gate_uses_xfyun_spark_high_thinking），
+        // 调研/规划/验收三岗用 spark-x2.6-4b（见 spark_4b_for_scout_planner_verifier）。
         let c = get(RoleKind::Auditor).expect("配置存在");
         assert_eq!(
-            c.model, MODEL_MIMO_V26_FLASH,
-            "auditor 是判断岗，应配强模型 mimo-v2.6-flash"
+            c.model, MODEL_SPARK_X26,
+            "auditor 是判断岗，应配强模型 spark-x2.6"
         );
     }
 
     #[test]
-    fn local_model_for_scout_planner_verifier() {
-        // 调研/规划/验收三岗位用本地 DeepSeek-V4-Pro-Qwen3.5-4B，思考关闭。
+    fn spark_4b_for_scout_planner_verifier() {
+        // 调研/规划/验收三岗位用讯飞 spark-x2.6-4b，思考关闭。
         for role in [RoleKind::Scout, RoleKind::Planner, RoleKind::Verifier] {
             let c = get(role).expect("配置存在");
             assert_eq!(
-                c.provider, PROVIDER_LOCAL_DSV4PRO,
-                "岗位 {:?} 应走本地 local-dsv4pro provider",
+                c.provider, PROVIDER_XFYUN,
+                "岗位 {:?} 应走 xfyun provider",
                 role
             );
             assert_eq!(
-                c.model, MODEL_DSV4PRO_4B,
-                "岗位 {:?} 应配本地 DeepSeek-V4-Pro-Qwen3.5-4B",
+                c.model, MODEL_SPARK_X26_4B,
+                "岗位 {:?} 应配讯飞 spark-x2.6-4b",
                 role
             );
             assert_eq!(
@@ -317,10 +317,10 @@ mod tests {
     }
 
     #[test]
-    fn auditor_still_uses_mimo() {
-        // auditor 未在本轮调整范围，保持 sapis/mimo-v2.6-flash。
+    fn auditor_uses_xfyun_spark() {
+        // auditor 深度审计用讯飞 spark-x2.6（用户决策：深度审计用 spark-x2.6）。
         let c = get(RoleKind::Auditor).expect("配置存在");
-        assert_eq!(c.provider, PROVIDER_SAPIS, "auditor 应保持 sapis provider");
-        assert_eq!(c.model, MODEL_MIMO_V26_FLASH, "auditor 应保持 mimo-v2.6-flash");
+        assert_eq!(c.provider, PROVIDER_XFYUN, "auditor 应走 xfyun provider");
+        assert_eq!(c.model, MODEL_SPARK_X26, "auditor 应配 spark-x2.6");
     }
 }

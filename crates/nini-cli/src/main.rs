@@ -27,6 +27,7 @@ pub(crate) mod tool_registry;
 #[cfg(test)]
 mod planner_debug;
 mod scout_debug;
+mod workflow_cmd;
 mod workflow_e2e;
 
 /// What the build was made of: profile, source, dirt, and when.
@@ -302,6 +303,20 @@ enum Cmd {
     Info,
     /// Serve the Agent Client Protocol on stdio (Orca's chat surface).
     Acp,
+    /// 非交互执行六岗工作流（scout → planner → gate → worker → verifier → 交付）。
+    Workflow {
+        /// 任务 id（产物子目录名）。
+        task: Option<String>,
+        /// 需求原文（必填）。
+        #[arg(long, value_name = "TEXT")]
+        requirement: Option<String>,
+        /// 工作目录（默认系统临时目录 /nini-workflow）。
+        #[arg(long, value_name = "DIR")]
+        work_dir: Option<String>,
+        /// 档位：minimal/standard/full（默认 standard）。
+        #[arg(long, value_name = "TIER")]
+        tier: Option<String>,
+    },
 }
 
 /// Built-in model catalog for `nini --list-models` (fallback when
@@ -672,6 +687,32 @@ async fn main() -> Result<()> {
             // placeholder defaults (`fixture` cannot do real work).
             let (acp_provider, acp_model) = acp_backend(&provider, &model);
             acp::run_acp(&acp_provider, &acp_model, cli_cfg).await
+        }
+        Some(Cmd::Workflow {
+            task,
+            requirement,
+            work_dir,
+            tier,
+        }) => {
+            let req = requirement
+                .as_deref()
+                .expect("nini workflow 需要 --requirement <TEXT>");
+            let wd = work_dir
+                .as_deref()
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::env::temp_dir().join("nini-workflow"));
+            let tier = match tier.as_deref() {
+                Some("minimal") => nini_core::workflow::WorkflowTier::Minimal,
+                Some("full") => nini_core::workflow::WorkflowTier::Full,
+                _ => nini_core::workflow::WorkflowTier::Standard,
+            };
+            Ok(workflow_cmd::run_workflow(
+                task.as_deref().unwrap_or("wf-close-loop"),
+                req,
+                &wd,
+                tier,
+            )
+            .await)
         }
         _ if list_models.is_some() => {
             // Build runtime from models.json or fall back to defaults.

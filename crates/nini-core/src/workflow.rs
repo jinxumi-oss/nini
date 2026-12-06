@@ -20,7 +20,7 @@
 //! - **串行为主**：并行仅在阶段4阈值触发后启用。
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::agent::{Agent, RunConfig};
@@ -465,14 +465,19 @@ fn role_system_prompt(role: RoleKind) -> Option<&'static str> {
              【最小单元定义】一个单元只改一个文件、做一件事、可独立验证。单元过大必须再拆。\n\n\
              【调研事实使用注意】若调研事实中混有结论性语句、验收结果或「任务已完成」之类的表述，\
              一律忽略——它们不是事实，不作为规划依据，只取其中可核验的事实条目。\n\n\
-             【输出格式】只输出「# 计划」和「## 变更」两段。变更段内每行恰好一个单元，\
-             字段用竖线分隔，格式严格为：\n\
-             单元 N|写入: 文件或「无」|假设: 前提|证据: 依据|复现断言: 命令|回滚: 命令|验收: 标准|依赖: 单元id或「无」|并行组: 组名\n\
-             要求：\n\
-             1. 每行一个单元，禁止表格、禁止换行、禁止多余文字。\
-             2. 每个字段都要填；写入无文件写「无」，依赖无前置写「无」。\
-             3. 复现断言与回滚必须是可直接执行的命令；验收是一条明确的判定标准。\
-             4. 依赖只引用已声明的单元 id；可并行的单元给相同并行组名。\n\n\
+             【输出格式】严格按三段输出，顺序不可变：\n\
+             # 计划\n\n## 信息\n- （逐条列出调研得到的事实与背景，至少一条，不得省略本段）\n\n## 变更\n\
+             单元 1|写入: 文件路径|假设: 前提|证据: 依据|复现断言: 命令|回滚: 命令|验收: 标准|依赖: 单元编号或「无」|并行组: 组名\
+             （每个变更单元独占一行，编号从 1 递增，字段格式与上行严格一致）\n\n\
+             【字段硬性要求】\n\
+             1. 每个变更单元独占一行，禁止表格、禁止换行、禁止多余文字。\
+             2. 写入必须是真实文件路径，每个单元至少写一个文件；不存在「写入: 无」的单元——\
+             纯验收/检查不构成变更单元，验收标准写进各单元的「验收」字段，最终验收由验收岗执行。\
+             3. 假设/证据/复现断言/回滚/验收五个字段每单元必填、非空。\
+             4. 回滚必须是可直接执行的具体命令（如 rm -f 文件、git checkout 文件），不得写「无」或模糊描述。\
+             5. 复现断言必须是可直接执行的命令。\
+             6. 依赖只引用已声明的单元编号（即「单元 N」中的 N，如 1、2、3），无前置写「无」。\
+             7. 并行组：默认不并行（写「无」）；仅确信≥3个单元互不写同一文件、且复现断言互不依赖时，才可给相同组名。\n\n\
              【边界】你不执行变更，不审方向，不做验收。你只产出计划。",
         ),
         RoleKind::Gate => Some(
@@ -505,12 +510,17 @@ fn role_system_prompt(role: RoleKind) -> Option<&'static str> {
 /// 为一个岗位构建 `Agent` 实例。
 ///
 /// **复用 nini 现有 Agent 循环**，不新建。传入 provider + tools + RunConfig。
+/// `cwd` 是该岗位所有工具（读写/命令）的基准目录：工作流里必须传
+/// **任务工作目录**，否则模型的相对路径会落到进程 cwd（仓库根），
+/// 造成写错位置（契约按任务目录校验 → MissingWrites）。
 pub fn build_role_agent(
     role: RoleKind,
     provider: Arc<dyn Provider>,
     tools: ToolRegistry,
+    cwd: &Path,
 ) -> Option<Agent> {
-    let run_cfg = build_run_config(role)?;
+    let mut run_cfg = build_run_config(role)?;
+    run_cfg.tool_context.cwd = cwd.to_path_buf();
     // v0.17：岗位边界结构性落地。
     //   * 未配视觉的岗位拿不到 vision 工具（不靠提示词自觉）；
     //   * 各岗位的工具集按职责隔离：scout 只取证、planner/gate 只读不写、
@@ -687,7 +697,61 @@ pub fn extract_facts(text: &str) -> String {
 /// - 依赖: u0
 /// - 并行组: group1
 /// ```
+/// 将同一行内拼接的多个「单元 N|」单元拆分为各自成行。
+/// 模型可能把多个变更单元输出在同一行（格式波动），确定性内核应吸收。
+fn split_inline_units(text: &str) -> String {
+    // 定位每个单元起始：「单元 <数字>|」
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut starts: Vec<usize> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let (idx, c) = chars[i];
+        if c == '单' {
+            if let Some(consumed) = match_unit_marker(&text[idx..]) {
+                starts.push(idx);
+                let marker_end = idx + consumed;
+                i = chars.iter().position(|&(ci, _)| ci >= marker_end).unwrap_or(chars.len());
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if starts.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len() + starts.len() + 8);
+    let mut prev = 0;
+    for (k, &s) in starts.iter().enumerate() {
+        out.push_str(&text[prev..s]);
+        if k > 0 && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        prev = s;
+    }
+    out.push_str(&text[prev..]);
+    out
+}
+
+/// 匹配「单元 <数字>|」单元起始标记，返回其字节长度；不匹配返回 None。
+fn match_unit_marker(s: &str) -> Option<usize> {
+    let after = s.strip_prefix("单元 ")?;
+    let digits_end = after.find(|c: char| !c.is_ascii_digit())?;
+    if digits_end == 0 {
+        return None;
+    }
+    if after[digits_end..].starts_with('|') {
+        // 只有「单元 N|写入」才是真实单元起始；
+        // 依赖里的「单元 N|」后接的是其它字段（如并行组），不是单元起始，勿误切。
+        if after[digits_end + 1..].starts_with("写入") {
+            return Some("单元 ".len() + digits_end + 1);
+        }
+    }
+    None
+}
+
 pub fn parse_plan(text: &str) -> ParseResult {
+    // 吸收「多个单元挤在同一行」的格式波动：先按单元起始拆分为各自成行。
+    let text = split_inline_units(text);
     let lines: Vec<&str> = text.lines().collect();
     let mut plan = Plan::new();
     let mut i = 0;
@@ -817,7 +881,14 @@ fn parse_line_unit(line: &str) -> Result<ChangeUnit, String> {
             "复现断言" => unit.reproduce_assert = val.to_string(),
             "回滚" => unit.rollback = val.to_string(),
             "验收" => unit.acceptance = val.to_string(),
-            "依赖" => unit.depends_on = split_files(val),
+            "依赖" => {
+                // 依赖引用单元编号：吸收「单元 N」前缀写法，归一为纯编号。
+                unit.depends_on = split_files(val)
+                    .iter()
+                    .map(|d| d.trim().trim_start_matches("单元 ").to_string())
+                    .filter(|d| !d.is_empty() && d != "无")
+                    .collect();
+            }
             "并行组" => {
                 if !val.is_empty() && val != "无" && val != "none" {
                     unit.parallel_group = Some(val.to_string());
@@ -831,7 +902,7 @@ fn parse_line_unit(line: &str) -> Result<ChangeUnit, String> {
 
 /// 把 "file1, file2" 形式的字符串拆成文件列表。
 fn split_files(s: &str) -> Vec<String> {
-    s.split(',')
+    s.split([',', '、'])
         .map(|x| x.trim().to_string())
         .filter(|x| !x.is_empty())
         .collect()
@@ -1005,7 +1076,7 @@ impl WorkflowEngine {
                 None => return WorkflowResult::Failed("未配置 scout provider".into()),
             };
             let mut scout_agent =
-                match build_role_agent(RoleKind::Scout, scout_provider, tools.clone()) {
+                match build_role_agent(RoleKind::Scout, scout_provider, tools.clone(), &task_dir) {
                     Some(a) => a,
                     None => return WorkflowResult::Failed("无法构建 scout agent".into()),
                 };
@@ -1033,7 +1104,7 @@ impl WorkflowEngine {
         // 3. planner。
         let planner_provider = providers.planner.clone();
         let mut planner_agent =
-            match build_role_agent(RoleKind::Planner, planner_provider, tools.clone()) {
+            match build_role_agent(RoleKind::Planner, planner_provider, tools.clone(), &task_dir) {
                 Some(a) => a,
                 None => return WorkflowResult::Failed("无法构建 planner agent".into()),
             };
@@ -1093,7 +1164,7 @@ impl WorkflowEngine {
         if !self.config.tier.skip_gate_model_review() {
             let gate_provider = providers.gate.clone();
             let mut gate_agent =
-                match build_role_agent(RoleKind::Gate, gate_provider, tools.clone()) {
+                match build_role_agent(RoleKind::Gate, gate_provider, tools.clone(), &task_dir) {
                     Some(a) => a,
                     None => return WorkflowResult::Failed("无法构建 gate agent".into()),
                 };
@@ -1125,6 +1196,7 @@ impl WorkflowEngine {
                     RoleKind::Planner,
                     providers.planner.clone(),
                     tools.clone(),
+                    &task_dir,
                 ) {
                     Some(a) => a,
                     None => return WorkflowResult::Failed("无法构建 planner agent（修订）".into()),
@@ -1175,51 +1247,80 @@ impl WorkflowEngine {
             minimal_gate_skipped = true;
         }
 
-        // 5. worker：按依赖拓扑 + 并行组调度执行（带工作区哨兵 + M2 预算看门狗）。
-        let changes = match self
-            .run_workers(
-                &plan,
-                &providers,
-                tools.clone(),
-                &task_dir,
+        // 5+6. worker 执行 + verifier 验收，包进有界返修循环。
+        // round 0 正常执行；verifier 不通过则把失败反馈写进 feedback_note，
+        // 带反馈重跑 worker，最多返修 MAX_VERIFIER_REWORK_ROUNDS 轮；
+        // 到上界仍不通过 → Stopped（需人工介入），结构上杜绝无限返修死循环。
+        let mut feedback_note: Option<String> = None;
+        let mut verify_out = None;
+        for round in 0..=MAX_VERIFIER_REWORK_ROUNDS {
+            // 5. worker：按依赖拓扑 + 并行组调度执行（带工作区哨兵 + M2 预算看门狗）。
+            let changes = match self
+                .run_workers(
+                    &plan,
+                    &providers,
+                    tools.clone(),
+                    &task_dir,
+                    Some(shared_budget.clone()),
+                    feedback_note.clone(),
+                )
+                .await
+            {
+                Ok(c) => c,
+                Err(r) => return r,
+            };
+            if std::fs::write(task_dir.join("changes.md"), &changes).is_err() {
+                return WorkflowResult::Failed("无法写变更文件".into());
+            }
+
+            // 6. verifier。
+            let verifier_provider = providers.verifier.clone();
+            let mut verifier_agent =
+                match build_role_agent(RoleKind::Verifier, verifier_provider, tools.clone(), &task_dir) {
+                    Some(a) => a,
+                    None => return WorkflowResult::Failed("无法构建 verifier agent".into()),
+                };
+            let verifier_prompt = format!(
+                "任务需求：\n{}\n\n请验收以下执行结果，判断是否符合需求。\n\n变更记录：\n{}\n\n计划验收标准：\n{}",
+                requirement,
+                changes,
+                plan.units.iter().map(|u| format!("- {}: {}", u.id, u.acceptance)).collect::<Vec<_>>().join("\n")
+            );
+            let out = run_role_with_budget(
+                &mut verifier_agent,
+                Stage::Verifier,
+                &verifier_prompt,
+                Some(UnitBudget::workflow_only(&self.config.budget)),
                 Some(shared_budget.clone()),
             )
-            .await
-        {
-            Ok(c) => c,
-            Err(r) => return r,
-        };
-        if std::fs::write(task_dir.join("changes.md"), &changes).is_err() {
-            return WorkflowResult::Failed("无法写变更文件".into());
+            .await;
+            if !out.is_ok() {
+                return WorkflowResult::Stopped(format!("verifier 阶段失败: {}", out.error()));
+            }
+            if std::fs::write(task_dir.join("verify.md"), &out.text).is_err() {
+                return WorkflowResult::Failed("无法写验证文件".into());
+            }
+            let verdict = parse_verifier_verdict(&out.text);
+            // 返修反馈需 verifier 原文：先取文本，再移动 out 入库。
+            let feedback_text = out.text.clone();
+            verify_out = Some(out);
+            match verdict {
+                VerifierVerdict::Pass => break,
+                VerifierVerdict::Fail => {
+                    if round == MAX_VERIFIER_REWORK_ROUNDS {
+                        return WorkflowResult::Stopped(format!(
+                            "verifier 验收连续 {} 轮未通过，需人工介入",
+                            MAX_VERIFIER_REWORK_ROUNDS
+                        ));
+                    }
+                    feedback_note = Some(format!(
+                        "\n\n【上轮验收未通过，请按以下反馈返修】\n{}",
+                        feedback_text
+                    ));
+                }
+            }
         }
-
-        // 6. verifier。
-        let verifier_provider = providers.verifier.clone();
-        let mut verifier_agent =
-            match build_role_agent(RoleKind::Verifier, verifier_provider, tools.clone()) {
-                Some(a) => a,
-                None => return WorkflowResult::Failed("无法构建 verifier agent".into()),
-            };
-        let verifier_prompt = format!(
-            "任务需求：\n{}\n\n请验收以下执行结果，判断是否符合需求。\n\n变更记录：\n{}\n\n计划验收标准：\n{}",
-            requirement,
-            changes,
-            plan.units.iter().map(|u| format!("- {}: {}", u.id, u.acceptance)).collect::<Vec<_>>().join("\n")
-        );
-        let verify_out = run_role_with_budget(
-            &mut verifier_agent,
-            Stage::Verifier,
-            &verifier_prompt,
-            Some(UnitBudget::workflow_only(&self.config.budget)),
-            Some(shared_budget.clone()),
-        )
-        .await;
-        if !verify_out.is_ok() {
-            return WorkflowResult::Stopped(format!("verifier 阶段失败: {}", verify_out.error()));
-        }
-        if std::fs::write(task_dir.join("verify.md"), &verify_out.text).is_err() {
-            return WorkflowResult::Failed("无法写验证文件".into());
-        }
+        let verify_out = verify_out.expect("返修循环至少执行一轮，verifier 必有输出");
 
         // 7. report（minimal 档跳过 gate 模型审时，报告中说明自动执行判据）。
         self.write_report(
@@ -1331,7 +1432,10 @@ impl WorkflowEngine {
         tools: ToolRegistry,
         task_dir: &std::path::Path,
         shared_budget: Option<SharedBudget>,
+        feedback_note: Option<String>,
     ) -> std::result::Result<String, WorkflowResult> {
+        // 上轮 verifier 的返修反馈（无则空串，不改动默认提示）
+        let feedback_note = feedback_note.unwrap_or_default();
         // 基线快照目录
         let baseline_dir = if self.config.workspace_sentry {
             let dir = task_dir.join(&self.config.baseline_dir);
@@ -1412,12 +1516,13 @@ impl WorkflowEngine {
                     // 契约：reads 前置检查——spawn 前算好（闭包是 'static，借不到 plan/task_dir）
                     let (reads_ok, missing_reads) = reads_satisfied(task_dir, plan, unit);
                     let prompt = format!(
-                        "执行以下最小单元：\n\n单元 id: {}\n读取文件: {}\n写入文件: {}\n假设: {}\n验收标准: {}\n\n请执行该单元，改你负责的文件，跑断言，报告结果。",
+                        "执行以下最小单元：\n\n单元 id: {}\n读取文件: {}\n写入文件: {}\n假设: {}\n验收标准: {}\n\n请执行该单元，改你负责的文件，跑断言，报告结果。{}",
                         unit.id,
                         unit.files_reads.join(", "),
                         unit.files_writes.join(", "),
                         unit.assumption,
-                        unit.acceptance
+                        unit.acceptance,
+                        feedback_note
                     );
                     let baseline_dir = baseline_dir.clone();
                     let task_dir_buf = task_dir.to_path_buf();
@@ -1441,7 +1546,7 @@ impl WorkflowEngine {
                                 return Err(format!("单元 {} 基线快照失败: {}", unit_id, e));
                             }
                         }
-                        let mut agent = build_role_agent(RoleKind::Worker, provider, tools)
+                        let mut agent = build_role_agent(RoleKind::Worker, provider, tools, &task_dir_buf)
                             .ok_or_else(|| "无法构建 worker agent".to_string())?;
                         let out = run_role_with_budget(
                             &mut agent,
@@ -1513,7 +1618,7 @@ impl WorkflowEngine {
             // 串行执行无并行组的单元
             for unit in &serial {
                 let provider = providers.worker.clone();
-                let mut agent = build_role_agent(RoleKind::Worker, provider, tools.clone())
+                let mut agent = build_role_agent(RoleKind::Worker, provider, tools.clone(), task_dir)
                     .ok_or_else(|| WorkflowResult::Failed("无法构建 worker agent".into()))?;
                 let writes: Vec<String> = unit
                     .files_writes
@@ -1521,12 +1626,13 @@ impl WorkflowEngine {
                     .map(|f| resolve_path(task_dir, f))
                     .collect();
                 let prompt = format!(
-                    "执行以下最小单元：\n\n单元 id: {}\n读取文件: {}\n写入文件: {}\n假设: {}\n验收标准: {}\n\n请执行该单元，改你负责的文件，跑断言，报告结果。",
+                    "执行以下最小单元：\n\n单元 id: {}\n读取文件: {}\n写入文件: {}\n假设: {}\n验收标准: {}\n\n请执行该单元，改你负责的文件，跑断言，报告结果。{}",
                     unit.id,
                     unit.files_reads.join(", "),
                     unit.files_writes.join(", "),
                     unit.assumption,
-                    unit.acceptance
+                    unit.acceptance,
+                    feedback_note
                 );
                 // 契约：reads 前置检查——缺失且非自/依赖写出，则停机（不启动）
                 let (reads_ok, missing_reads) = reads_satisfied(task_dir, plan, unit);
@@ -1625,6 +1731,40 @@ fn parse_gate_verdict(text: &str) -> Option<String> {
         // 模型没按格式输出，保守起见视为 REVISE
         Some(text.trim().to_string())
     }
+}
+
+/// verifier 返修循环的硬上界：初始执行 1 轮 + 最多再返修 1 轮。
+/// 到上界仍不通过即 Stopped（需人工介入），从结构上杜绝无限返修死循环。
+const MAX_VERIFIER_REWORK_ROUNDS: usize = 1;
+
+/// verifier 验收的确定性结论。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifierVerdict {
+    /// 验收通过。
+    Pass,
+    /// 验收不通过（需返修）。
+    Fail,
+}
+
+/// 从 verifier 输出中解析确定性验收结论。
+///
+/// 契约：verifier 末尾必须给出「验证结论: 通过」或「验证结论: 不通过」。
+/// 解析不到标记时保守判 Fail——宁可触发返修，不误判为完成。
+fn parse_verifier_verdict(text: &str) -> VerifierVerdict {
+    for line in text.lines() {
+        let l = line.trim().to_uppercase();
+        if l.contains("验证结论") {
+            // 注意：「不通过」包含「通过」子串，需先排除。
+            if l.contains("不通过") {
+                return VerifierVerdict::Fail;
+            }
+            if l.contains("通过") {
+                return VerifierVerdict::Pass;
+            }
+            return VerifierVerdict::Fail;
+        }
+    }
+    VerifierVerdict::Fail
 }
 
 /// 把任务目录与相对路径解析成绝对路径。
@@ -2489,6 +2629,35 @@ mod tests {
     }
 
     #[test]
+    fn parse_plan_inline_multi_units_split() {
+        // 回归：多个变更单元挤在同一行，解析器应拆分为各自单元。
+        let text = "# 计划\n## 信息\n- 事实\n## 变更\n单元 1|写入: a.py|假设: x|证据: y|复现断言: c|回滚: rm -f a.py|验收: ok|依赖: 无|并行组: 无单元 2|写入: b.py|假设: x|证据: y|复现断言: c|回滚: rm -f b.py|验收: ok|依赖: 1|并行组: 无";
+        let plan = match parse_plan(text) {
+            ParseResult::Ok(p) => p,
+            ParseResult::Err(e) => panic!("解析失败: {e}"),
+        };
+        assert_eq!(plan.units.len(), 2);
+        assert_eq!(plan.units[0].id, "1");
+        assert_eq!(plan.units[0].files_writes, vec!["a.py"]);
+        assert_eq!(plan.units[1].id, "2");
+        assert_eq!(plan.units[1].files_writes, vec!["b.py"]);
+        // 依赖「单元 1」前缀应归一为「1」。
+        assert_eq!(plan.units[1].depends_on, vec!["1"]);
+    }
+
+    #[test]
+    fn parse_plan_dependency_dunhao_separator() {
+        // 回归：中文顿号分隔的依赖列表应逐项解析并归一为单元编号。
+        let text = "# 计划\n## 信息\n- 事实\n## 变更\n单元 1|写入: a.py|假设: x|证据: y|复现断言: c|回滚: rm -f a.py|验收: ok|依赖: 无|并行组: 无\n单元 2|写入: b.py|假设: x|证据: y|复现断言: c|回滚: rm -f b.py|验收: ok|依赖: 无|并行组: 无\n单元 3|写入: c.py|假设: x|证据: y|复现断言: c|回滚: rm -f c.py|验收: ok|依赖: 单元 1、单元 2|并行组: 无";
+        let plan = match parse_plan(text) {
+            ParseResult::Ok(p) => p,
+            ParseResult::Err(e) => panic!("解析失败: {e}"),
+        };
+        assert_eq!(plan.units.len(), 3);
+        assert_eq!(plan.units[2].depends_on, vec!["1", "2"]);
+    }
+
+    #[test]
     fn parse_plan_multiple_units_and_deps() {
         let text = "# 计划\n\n## 信息\n- 需求：重构\n\n## 变更\n\n### 单元 u1\n- 读取: a.rs\n- 写入: a.rs\n- 假设: 前提1\n- 证据: 事实\n- 复现断言: test1\n- 回滚: git checkout a.rs\n- 验收: 通过\n\n### 单元 u2\n- 读取: b.rs\n- 写入: b.rs\n- 假设: 前提2\n- 证据: 事实\n- 复现断言: test2\n- 回滚: git checkout b.rs\n- 验收: 通过\n- 依赖: u1\n- 并行组: group1\n";
         let result = parse_plan(text);
@@ -2546,12 +2715,12 @@ mod tests {
     }
 
     #[test]
-    fn build_run_config_for_scout_uses_local_model() {
+    fn build_run_config_for_scout_uses_spark_4b() {
         let cfg = build_run_config(RoleKind::Scout).expect("scout 配置存在");
         assert_eq!(
             cfg.model,
-            crate::agent_roles::MODEL_DSV4PRO_4B,
-            "scout 应走本地 DeepSeek-V4-Pro-Qwen3.5-4B"
+            crate::agent_roles::MODEL_SPARK_X26_4B,
+            "scout 应走讯飞 spark-x2.6-4b"
         );
         assert_eq!(
             cfg.reasoning, Some(crate::provider::ThinkingLevel::Off),
@@ -2750,7 +2919,7 @@ mod tests {
         let planner = mock(PLAN_MD);
         let gate = mock("APPROVE\n计划合理");
         let worker = mock_writing("执行完成，断言通过", &[work_dir.join("t-fix/src/main.rs")]);
-        let verifier = mock("验证通过，符合需求");
+        let verifier = mock("验证通过，符合需求\n验证结论: 通过");
 
         let providers = RoleProviders {
             scout: Some(scout),
@@ -2796,7 +2965,7 @@ mod tests {
             "执行完成",
             &[work_dir.join("t-par/a.rs"), work_dir.join("t-par/b.rs")],
         );
-        let verifier = mock("验证通过");
+        let verifier = mock("验证通过\n验证结论: 通过");
 
         let providers = RoleProviders {
             scout: Some(scout),
@@ -2944,7 +3113,7 @@ mod tests {
             planner: mock(parallel_plan_md(N)),
             gate: mock("APPROVE\n计划合理"),
             worker,
-            verifier: mock("验证通过"),
+            verifier: mock("验证通过\n验证结论: 通过"),
         };
 
         let result = engine
@@ -3019,7 +3188,7 @@ mod tests {
         };
 
         let result = engine
-            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None)
+            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None, None)
             .await;
         match result {
             Err(WorkflowResult::Stopped(msg)) => {
@@ -3055,7 +3224,7 @@ mod tests {
         };
 
         let result = engine
-            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None)
+            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None, None)
             .await;
         match result {
             Err(WorkflowResult::Stopped(msg)) => {
@@ -3090,7 +3259,7 @@ mod tests {
         };
 
         let result = engine
-            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None)
+            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None, None)
             .await;
         let changes = match result {
             Ok(c) => c,
@@ -3130,7 +3299,7 @@ mod tests {
         };
 
         let result = engine
-            .run_workers(&plan, &providers, ToolRegistry::new(), &work_dir, None)
+            .run_workers(&plan, &providers, ToolRegistry::new(), &work_dir, None, None)
             .await;
         assert!(matches!(result, Err(WorkflowResult::Stopped(_))));
         let _ = fs::remove_dir_all(work_dir);
@@ -3147,7 +3316,7 @@ mod tests {
         let planner = mock(PLAN_MD);
         let gate = mock("REVISE\n- 单元 u1 验收标准可再细化");
         let worker = mock_writing("执行完成", &[work_dir.join("t-revise/src/main.rs")]);
-        let verifier = mock("验证通过");
+        let verifier = mock("验证通过\n验证结论: 通过");
 
         let providers = RoleProviders {
             scout: Some(scout),
@@ -3465,7 +3634,7 @@ mod tests {
             max_wall_clock_s: 0,
         };
         let provider = mock_with_usage("执行完成", 100, 0);
-        let mut agent = build_role_agent(RoleKind::Worker, provider, ToolRegistry::new())
+        let mut agent = build_role_agent(RoleKind::Worker, provider, ToolRegistry::new(), &std::env::temp_dir())
             .expect("worker agent 可构建");
         let out = run_role_with_budget(&mut agent, Stage::Worker, "执行", Some(budget), None).await;
         assert!(!out.is_ok(), "超限应返回 err，实际: {:?}", out.error());
@@ -3488,7 +3657,7 @@ mod tests {
         };
         let shared = WorkflowBudget::shared();
         let provider = mock_with_usage("执行完成", 100, 0);
-        let mut agent = build_role_agent(RoleKind::Worker, provider, ToolRegistry::new())
+        let mut agent = build_role_agent(RoleKind::Worker, provider, ToolRegistry::new(), &std::env::temp_dir())
             .expect("worker agent 可构建");
         let out = run_role_with_budget(
             &mut agent,
@@ -3518,7 +3687,7 @@ mod tests {
             max_wall_clock_s: 0,
         };
         let provider = mock_with_usage("执行完成", 100, 0);
-        let mut agent = build_role_agent(RoleKind::Worker, provider, ToolRegistry::new())
+        let mut agent = build_role_agent(RoleKind::Worker, provider, ToolRegistry::new(), &std::env::temp_dir())
             .expect("worker agent 可构建");
         let out = run_role_with_budget(&mut agent, Stage::Worker, "执行", Some(budget), None).await;
         assert!(out.is_ok(), "预算内应成功: {}", out.error());
@@ -3949,7 +4118,7 @@ mod tests {
         // 会因为 gate 失败而 STOPPED——从而证明 gate 确实被跳过，而非靠 APPROVE 假绿。
         let gate = mock("GATE-CALLED-SHOULD-NOT-HAPPEN");
         let worker = mock_writing("执行完成", &[work_dir.join("t-min/src/main.rs")]);
-        let verifier = mock("验证通过");
+        let verifier = mock("验证通过\n验证结论: 通过");
 
         let providers = RoleProviders {
             scout: None, // minimal 不调 scout，传 None
@@ -4014,7 +4183,7 @@ mod tests {
             planner: mock(PLAN_MD),
             gate: mock("APPROVE"),
             worker: mock_writing("执行完成", &[work_dir.join("t-std/src/main.rs")]),
-            verifier: mock("验证通过"),
+            verifier: mock("验证通过\n验证结论: 通过"),
         };
 
         let result = engine
@@ -4145,7 +4314,7 @@ mod tests {
         };
 
         let result = engine
-            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None)
+            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None, None)
             .await;
         match result {
             Err(WorkflowResult::Stopped(msg)) => {
@@ -4184,7 +4353,7 @@ mod tests {
         };
 
         let result = engine
-            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None)
+            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None, None)
             .await;
         let changes = match result {
             Ok(c) => c,
@@ -4232,7 +4401,7 @@ mod tests {
 
         // u2 读的 a.rs 由依赖 u1 写出 → 前置满足，不应因 reads 缺失而停机
         let result = engine
-            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None)
+            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None, None)
             .await;
         let changes = match result {
             Ok(c) => c,
