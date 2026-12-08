@@ -131,7 +131,7 @@ Pi 的三个工厂函数把边界写死：`createCodingTools()` = [read, bash, e
 
 | | 原始自带（T1） | 扩展（T2） |
 |---|---|---|
-| 工具集 | `nini-tools` 有 read/write/edit/bash/grep/find —— **缺 `ls`**（B11）；契约抄自 0.84.2，**未按 0.85.1 重捕获**（B13） | `nini-ext` 的 `register_tool(Arc<dyn Tool>)` —— **只能塞进一个函数式工具** |
+| 工具集 | `nini-tools` 有 read/write/edit/bash/grep/find —— **缺 `ls`**（B11）；契约抄自 0.84.2（与 Pi 0.85.1 契约的**逐字对齐已废止**——owner 决定：nini 1.1 之后的多 agent 机制不对标 Pi，逐字比对测试已删除） | `nini-ext` 的 `register_tool(Arc<dyn Tool>)` —— **只能塞进一个函数式工具** |
 | prompt 归属 | ✅ 已有 `Tool::system_prompt_contribution()`（snippet + guidelines，组装确定性排序） | ✅ 同上（同一个 trait） |
 | 渲染归属 | 统一由 `nini-tui` 渲染 | ❌ **无按工具注册渲染器的入口**（`rich.rs` 按名字通用渲染） |
 | 执行期反馈 | 无流式更新回调 | ❌ 无 `onUpdate`、无 `signal`（`ToolContext` 只有 cwd/两个预算） |
@@ -145,7 +145,7 @@ Pi 的三个工厂函数把边界写死：`createCodingTools()` = [read, bash, e
 
 | 工作流 | 范围 | 退出判据 |
 |---|---|---|
-| **WF-BUILTIN** | 八个内置工具的**契约**（描述 + 参数 schema，按 0.85.1 重捕获）与**语义**（截断、超时、并发、变更队列） | **执行细则在 [`plans/tool-parity.md`](tool-parity.md)**（T1–T4；判据看板 `scripts/tool-parity-check.py`）。已闭：**B11**（`ls` 与工具集→prompt 联动）、**B13**（契约按 0.85.1 重捕获）、**B12**（截断语义统一为 50 KiB head/tail） |
+| **WF-BUILTIN** | 八个内置工具的**契约**（描述 + 参数 schema，按 0.85.1 重捕获）与**语义**（截断、超时、并发、变更队列） | **执行细则在 [`plans/tool-parity.md`](tool-parity.md)**（T1–T4；判据看板 `scripts/tool-parity-check.py`）。已闭：**B11**（`ls` 与工具集→prompt 联动）、**B12**（截断语义统一为 50 KiB head/tail） |
 | **WF-EXTENSION** | 扩展运行时：渲染钩子、流式更新、signal、受限采样 | 每项能力各有 1 条 oracle；在此之前 **README 明确声明「扩展工具不在 parity 范围内」** |
 
 **WF-BUILTIN 是「高效、准确完成任务」的载体；WF-EXTENSION 是「生态」，成本高一个数量级。**

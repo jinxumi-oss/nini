@@ -148,7 +148,11 @@ mod tests {
         let cfg = crate::app::AppConfig::for_tool_selection();
         let reg = build_workflow_tools(&cfg, std::path::Path::new("/tmp"));
         let names: Vec<&str> = reg.tools().map(|t| t.name()).collect();
-        assert_eq!(names.len(), 9, "workflow 工具集应为 9 件（8 内置 + vision）");
+        assert_eq!(
+            names.len(),
+            9,
+            "workflow 工具集应为 9 件（8 内置 + vision）"
+        );
         assert!(names.contains(&"vision"), "workflow 工具集必须含 vision");
     }
 

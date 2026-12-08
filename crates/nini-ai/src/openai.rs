@@ -1088,7 +1088,9 @@ impl<'a> OpenAiRequest<'a> {
             chat_template_kwargs: if compat.emit_thinking_off_kwargs
                 && req.reasoning == Some(ThinkingLevel::Off)
             {
-                Some(ChatTemplateKwargs { enable_thinking: false })
+                Some(ChatTemplateKwargs {
+                    enable_thinking: false,
+                })
             } else {
                 None
             },

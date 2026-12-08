@@ -36,6 +36,7 @@
 | `78593581` | `invariant_guards` | 第二个剪贴板入口（`paste_image_with_size_from_clipboard`）不再取 `clipboard_guard()` | `the_second_clipboard_entry_point_takes_the_clipboard_guard` 变红（另一条仍绿） |
 | `040e2d4a` | `invariant_guards` | watchdog 推终止通知前不再 `drop(g)`（退回持锁调 `push_notices`） | `the_watchdog_drops_the_state_lock_before_pushing_the_stop_notice` 变红（症状「the nearest lock marker is Some(\"lock_state\")」；另一条仍绿） |
 - `20ef77d5156b4b1212d1d973b85039ec18409ea8` | `runtime.rs`（`mouse_selection_tests`） | 复制失败分支不再回写 `status = "copy failed"` | `runtime::mouse_selection_tests::a_copy_that_cannot_be_verified_says_so` 与 `a_failed_copy_leaves_a_line_in_the_transcript` 变红（其余 426 条仍绿） |
+- `24839f9c82c3a1ebb8195a7b8e350b324b88fe40` | `compaction.rs`（`compaction::tests`） | `estimate_entry_tokens` 去掉分支摘要分支（`BranchSummary` 退回 0 token 的旧行为） | `compaction::tests::estimate_entries_counts_branch_summary_entries` 变红（症状 `left: 0, right: 25`；其余 427 条仍绿），还原后复绿。该断言由修复提交 24839f9c 改写既有测试的取值而来（提交未新增 `#[test]`、改动行词元皆通用词），词法重叠判定为 NONE，故以显式标注承认其保护
 - `78593581` / `040e2d4a` 两行由**另一个任务**（文本式工具调用兜底）的执行者注入-观察-还原，
   不是这两条不变量的作者自述；注入方式与结论见上表，变异已逐条还原。
 

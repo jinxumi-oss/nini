@@ -82,7 +82,7 @@ fn cli_version() {
 fn cli_help() {
     let (out, _err, code) = run_nini(&["--help"], b"");
     assert_eq!(code, 0);
-    for needle in ["Usage:", "-p, --print", "demo", "info", "--provider"] {
+    for needle in ["Usage:", "-p, --print", "info", "--provider"] {
         assert!(out.contains(needle), "help missing {needle:?}; got:\n{out}");
     }
 }
@@ -90,9 +90,13 @@ fn cli_help() {
 // =====================================================================
 // Test 3: nini (no args) without TTY shows fallback help, exit 2
 // =====================================================================
+// v1.3: a bare `nini` with no provider configured now **refuses** (provider
+// guidance) before the TUI can start. The no-TTY fallback runs before the
+// provider is built, so any real provider name reaches the TTY check — the
+// test is about the TTY check, not about provider resolution.
 #[test]
 fn cli_no_tty_fallback() {
-    let (_out, err, code) = run_nini(&[], b"");
+    let (_out, err, code) = run_nini(&["--provider", "anthropic"], b"");
     assert_eq!(code, 2, "should exit 2 (usage) when no TTY");
     assert!(
         err.contains("no TTY detected") || err.contains("interactive TUI unavailable"),
@@ -101,30 +105,45 @@ fn cli_no_tty_fallback() {
 }
 
 // =====================================================================
-// Test 4: nini -p "hello" runs agent in print mode, outputs text
+// Test 4: nini --provider fixture is rejected (fixture is gone)
 // =====================================================================
+// v1.3: fixture/mock is deleted from the user surface. `--provider fixture`
+// is no longer a legal provider name — it flows to `build_provider` and is
+// rejected as an unknown provider (exit 2), never silently mocked.
 #[test]
-fn cli_print_mode_hello() {
-    let (out, _err, code) = run_nini(&["-p", "hello"], b"");
-    assert_eq!(code, 0, "nini -p should exit 0");
+fn cli_provider_fixture_rejected_in_print_mode() {
+    let (_out, err, code) = run_nini(&["--provider", "fixture", "-p", "hello"], b"");
+    assert_eq!(code, 2, "--provider fixture must be rejected, exit 2");
     assert!(
-        out.contains("hello"),
-        "print mode should echo 'hello', got: {out:?}"
+        err.contains("unknown provider") && err.contains("fixture"),
+        "expected 'unknown provider: fixture', got: {err}"
     );
 }
 
 // =====================================================================
-// Test 5: nini -p with multi-word user input
+// Test 5: nini -p with no provider configured errors with guidance
 // =====================================================================
+// v1.3: `-p` without a provider no longer silently mocks — it resolves from
+// settings and, when nothing is configured, refuses with actionable guidance.
+// Clear the ambient provider env so the settings file (no default_model) is
+// what the resolution sees.
 #[test]
-fn cli_print_mode_multiword() {
-    let (out, _err, code) = run_nini(&["-p", "use bash to print hello world"], b"");
-    assert_eq!(code, 0);
-    // Fixture strips the "use bash to print " prefix and runs the bash command,
-    // then echoes the result. So we expect "hello world" somewhere in output.
+fn cli_print_mode_unconfigured_errors_with_guidance() {
+    let tmp = new_temp_home();
+    let (_out, err, code) = run_nini_with_env(
+        &["-p", "hello"],
+        b"",
+        &[
+            ("HOME", Some(tmp.path().to_str().unwrap())),
+            ("NINI_PROVIDER", None),
+            ("NINI_MODEL", None),
+            ("NINI_AGENT_DIR", None),
+        ],
+    );
+    assert_ne!(code, 0, "unconfigured -p must not exit 0; stderr: {err}");
     assert!(
-        out.contains("hello world"),
-        "expected 'hello world' in output, got: {out:?}"
+        err.contains("未配置 provider") || err.contains("NINI_PROVIDER"),
+        "expected actionable provider guidance, got: {err}"
     );
 }
 
@@ -155,22 +174,17 @@ fn cli_info_shows_skills() {
 }
 
 // =====================================================================
-// Test 7: nini demo runs autonomous task
+// Test 7: nini demo is no longer a subcommand
 // =====================================================================
+// v1.3: the `nini demo` subcommand (a scripted fixture demo) is deleted.
+// `nini demo` is now an unknown command (exit 2).
 #[test]
-fn cli_demo_runs_autonomously() {
-    let (out, err, code) = run_nini(&["demo"], b"");
-    assert_eq!(code, 0, "demo should exit 0; stderr: {err}");
+fn cli_demo_is_unknown_command() {
+    let (_out, err, code) = run_nini(&["demo"], b"");
+    assert_eq!(code, 2, "demo must be an unknown command, exit 2");
     assert!(
-        err.contains("[demo]") || out.contains("[demo]"),
-        "demo header missing"
-    );
-    // The 'find TODOs and fix them' demo emits 4 tool calls + final text.
-    assert!(err.contains("tool calls executed"));
-    // Should have made at least 1 tool call
-    assert!(
-        err.contains("tool calls executed: 4") || err.contains("tool calls executed: 1"),
-        "demo should report tool call count, got: {err}"
+        err.to_lowercase().contains("unknown") || err.contains("demo"),
+        "expected an unknown-command error mentioning demo, got: {err}"
     );
 }
 
@@ -313,7 +327,7 @@ fn run_nini_with_env(
 // =====================================================================
 #[test]
 fn cli_version_independent_of_provider() {
-    for prov in &["fixture", "anthropic", "openai", "openai-responses"] {
+    for prov in &["anthropic", "openai", "openai-responses"] {
         let (out, _err, code) = run_nini(&["--provider", prov, "--version"], b"");
         assert_eq!(code, 0, "--version failed for provider {prov}");
         assert!(out.starts_with("nini "), "version output for {prov}: {out}");
