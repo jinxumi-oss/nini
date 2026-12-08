@@ -27,7 +27,7 @@
 //! to prevent was back. So the two streams are judged separately:
 //!
 //! * **stdout** — a violation everywhere except the one-shot commands
-//!   (`nini info`, `nini demo`, `--list-models`), which never run the
+//!   (`nini info`, `--list-models`), which never run the
 //!   TUI. No count is pinned for them beyond the file being named:
 //!   their output *is* the product.
 //! * **stderr** — allowed in the files listed below, with a pinned count
@@ -58,13 +58,6 @@ const STDOUT_WHITELIST: &[(&str, usize, &str)] = &[
          in its own module so this exemption stays a single, reviewable line",
     ),
     (
-        "crates/nini-cli/src/demo.rs",
-        1,
-        "`nini demo` is a one-shot command: it runs a scripted task, prints the \
-         result and exits. It never opens a TUI, so there is no painted frame \
-         to corrupt",
-    ),
-    (
         "crates/nini-cli/src/main.rs",
         1,
         "`--list-models` and the usage text: printed before anything else runs, \
@@ -82,6 +75,13 @@ const STDOUT_WHITELIST: &[(&str, usize, &str)] = &[
         "`nini workflow` is a one-shot command: it runs the unattended \
          workflow and prints the final result, then exits. It never opens a \
          TUI, so there is no painted frame to corrupt",
+    ),
+    (
+        "crates/nini-cli/src/print.rs",
+        1,
+        "`nini -p` is a one-shot command: it prints the assistant's \
+         answer and exits. It never opens a TUI, so there is no painted \
+         frame to corrupt",
     ),
 ];
 
@@ -140,7 +140,15 @@ const STDERR_WHITELIST: &[(&str, usize, &str)] = &[
         4,
         "`nini workflow` is a one-shot command: error paths and the \
          `Failed` result are diagnostics, printed on a path where the TUI \
-         is never started",
+         is never started (the shared provider's unconfigured refusal is \
+         one of them)",
+    ),
+    (
+        "crates/nini-cli/src/print.rs",
+        4,
+        "`nini -p` is a one-shot command: context-file read errors, the \
+         agent error, the tool-stderr report and the stream error are \
+         diagnostics, printed on a path where the TUI is never started",
     ),
     // `crates/nini-core/src/project_trust.rs` used to be here: the trust
     // warning that produced the garbled screen was printed from
@@ -152,7 +160,7 @@ const STDERR_WHITELIST: &[(&str, usize, &str)] = &[
     // all and a whitelist entry for it would be a stale exemption.
     (
         "crates/nini-cli/src/app.rs",
-        19,
+        18,
         "the TUI host: startup diagnostics (the header line and the block \
          itself — the skills that lost a name collision and the ones that \
          could not be loaded, formatted by nini-tui's `format_diagnostics`), \
@@ -176,13 +184,6 @@ const STDERR_WHITELIST: &[(&str, usize, &str)] = &[
          a tool threshold shorter than bash's 120 s default) has to be \
          said out loud before it starts misreporting a healthy build as \
          'stuck'",
-    ),
-    (
-        "crates/nini-cli/src/demo.rs",
-        17,
-        "`nini demo` narrates its script to stderr: a one-shot command \
-         that never opens a TUI. The context-file read errors join the \
-         narration (v0.16 global rules).",
     ),
     (
         "crates/nini-cli/src/provider_factory.rs",

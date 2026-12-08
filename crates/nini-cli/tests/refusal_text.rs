@@ -49,7 +49,7 @@ const REFUSABLE: &[&str] = &[
 fn run(extra: &[&str]) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_nini"))
         .args(extra)
-        .args(["--provider", "fixture", "-p", "hi"])
+        .args(["--provider", "anthropic", "-p", "hi"])
         .output()
         .expect("nini runs");
     String::from_utf8_lossy(&out.stderr).into_owned()

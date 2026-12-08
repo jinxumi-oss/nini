@@ -135,7 +135,7 @@ async fn a_known_provider_without_an_api_still_builds() {
         base = server.uri()
     ));
 
-    let provider = build_provider("together", Vec::new(), &[], &[], None, Some(&models))
+    let provider = build_provider("together", &[], &[], None, Some(&models))
         .expect("a known provider without an `api` must still build");
 
     // 缺省 api 是 `openai-completions`：请求打到了 chat/completions 上。
@@ -167,7 +167,7 @@ async fn a_custom_provider_without_an_api_is_refused_by_name() {
 }"#,
     );
 
-    let err = match build_provider("my-gw", Vec::new(), &[], &[], None, Some(&models)) {
+    let err = match build_provider("my-gw", &[], &[], None, Some(&models)) {
         Ok(_) => panic!("a custom provider without an `api` must not build"),
         Err(e) => e,
     };
@@ -213,7 +213,7 @@ async fn a_thin_shell_without_a_base_url_uses_the_environment_variable() {
     // SAFETY: 上面的锁保证没有别的测试同时动这个变量。
     unsafe { std::env::set_var("TOGETHER_BASE_URL", server.uri()) };
 
-    let built = build_provider("together", Vec::new(), &[], &[], None, Some(&models));
+    let built = build_provider("together", &[], &[], None, Some(&models));
     let provider = built.expect("a thin shell with an environment base URL must build");
     send_one(&provider, "some-model").await;
 
@@ -253,8 +253,8 @@ async fn provider_headers_reach_the_request() {
         base = server.uri()
     ));
 
-    let provider = build_provider("my-gw", Vec::new(), &[], &[], None, Some(&models))
-        .expect("the provider builds");
+    let provider =
+        build_provider("my-gw", &[], &[], None, Some(&models)).expect("the provider builds");
     send_one(&provider, "some-model").await;
 
     let requests = server.received_requests().await.unwrap();
@@ -294,8 +294,8 @@ async fn the_auth_header_replaces_the_default_one() {
         base = server.uri()
     ));
 
-    let provider = build_provider("my-gw", Vec::new(), &[], &[], None, Some(&models))
-        .expect("the provider builds");
+    let provider =
+        build_provider("my-gw", &[], &[], None, Some(&models)).expect("the provider builds");
     send_one(&provider, "some-model").await;
 
     let requests = server.received_requests().await.unwrap();
@@ -333,7 +333,7 @@ async fn pis_boolean_auth_header_does_not_break_the_file() {
         base = server.uri()
     ));
 
-    let provider = build_provider("my-gw", Vec::new(), &[], &[], None, Some(&models))
+    let provider = build_provider("my-gw", &[], &[], None, Some(&models))
         .expect("a file with Pi's boolean authHeader must still build");
     send_one(&provider, "some-model").await;
 
@@ -376,8 +376,8 @@ async fn model_headers_override_the_provider_level_ones() {
         base = server.uri()
     ));
 
-    let provider = build_provider("my-gw", Vec::new(), &[], &[], None, Some(&models))
-        .expect("the provider builds");
+    let provider =
+        build_provider("my-gw", &[], &[], None, Some(&models)).expect("the provider builds");
     send_one(&provider, "some-model").await;
 
     let requests = server.received_requests().await.unwrap();
@@ -416,8 +416,8 @@ async fn a_model_without_its_own_headers_keeps_the_provider_level_ones() {
         base = server.uri()
     ));
 
-    let provider = build_provider("my-gw", Vec::new(), &[], &[], None, Some(&models))
-        .expect("the provider builds");
+    let provider =
+        build_provider("my-gw", &[], &[], None, Some(&models)).expect("the provider builds");
     send_one(&provider, "other-model").await;
 
     let requests = server.received_requests().await.unwrap();
@@ -456,8 +456,8 @@ async fn a_model_level_base_url_receives_the_request() {
         model_base = model_server.uri()
     ));
 
-    let provider = build_provider("my-gw", Vec::new(), &[], &[], None, Some(&models))
-        .expect("the provider builds");
+    let provider =
+        build_provider("my-gw", &[], &[], None, Some(&models)).expect("the provider builds");
     send_one(&provider, "some-model").await;
 
     let model_requests = model_server.received_requests().await.unwrap();
@@ -497,8 +497,8 @@ async fn a_model_without_its_own_base_url_uses_the_provider_level_one() {
         model_base = model_server.uri()
     ));
 
-    let provider = build_provider("my-gw", Vec::new(), &[], &[], None, Some(&models))
-        .expect("the provider builds");
+    let provider =
+        build_provider("my-gw", &[], &[], None, Some(&models)).expect("the provider builds");
     send_one(&provider, "other-model").await;
 
     let provider_requests = provider_server.received_requests().await.unwrap();
@@ -542,8 +542,8 @@ async fn compat_changes_the_shape_of_the_request_body() {
         base = server.uri()
     ));
 
-    let provider = build_provider("my-gw", Vec::new(), &[], &[], None, Some(&models))
-        .expect("the provider builds");
+    let provider =
+        build_provider("my-gw", &[], &[], None, Some(&models)).expect("the provider builds");
     send_one(&provider, "some-model").await;
 
     let requests = server.received_requests().await.unwrap();
@@ -584,8 +584,8 @@ async fn without_compat_the_body_keeps_openais_own_shape() {
         base = server.uri()
     ));
 
-    let provider = build_provider("my-gw", Vec::new(), &[], &[], None, Some(&models))
-        .expect("the provider builds");
+    let provider =
+        build_provider("my-gw", &[], &[], None, Some(&models)).expect("the provider builds");
     send_one(&provider, "some-model").await;
 
     let requests = server.received_requests().await.unwrap();
@@ -633,7 +633,7 @@ async fn unknown_fields_are_still_ignored() {
         base = server.uri()
     ));
 
-    let provider = build_provider("my-gw", Vec::new(), &[], &[], None, Some(&models))
+    let provider = build_provider("my-gw", &[], &[], None, Some(&models))
         .expect("unknown fields must not break the file");
     send_one(&provider, "some-model").await;
 
@@ -823,8 +823,8 @@ async fn the_merged_model_headers_reach_the_request() {
     let server = mock_server().await;
     let models = a_models_json_with_oauth_and_model_overrides(&server.uri());
 
-    let provider = build_provider("my-gw", Vec::new(), &[], &[], None, Some(&models))
-        .expect("the provider builds");
+    let provider =
+        build_provider("my-gw", &[], &[], None, Some(&models)).expect("the provider builds");
     send_one(&provider, "some-model").await;
 
     let requests = server.received_requests().await.unwrap();
@@ -865,8 +865,8 @@ async fn the_model_level_compat_reaches_the_request_body() {
         base = server.uri()
     ));
 
-    let provider = build_provider("my-gw", Vec::new(), &[], &[], None, Some(&models))
-        .expect("the provider builds");
+    let provider =
+        build_provider("my-gw", &[], &[], None, Some(&models)).expect("the provider builds");
     send_one(&provider, "some-model").await;
 
     let requests = server.received_requests().await.unwrap();
@@ -891,8 +891,8 @@ async fn the_merged_compat_reaches_the_request_body() {
     let server = mock_server().await;
     let models = a_models_json_with_oauth_and_model_overrides(&server.uri());
 
-    let provider = build_provider("my-gw", Vec::new(), &[], &[], None, Some(&models))
-        .expect("the provider builds");
+    let provider =
+        build_provider("my-gw", &[], &[], None, Some(&models)).expect("the provider builds");
     send_one(&provider, "some-model").await;
 
     let requests = server.received_requests().await.unwrap();

@@ -3,7 +3,6 @@
 //! Modes:
 //! - `nini` launch interactive TUI (Phase 5)
 //! - `nini -p "..."` single-shot print mode (no session)
-//! - `nini demo [task]` scripted autonomous demo (no API key needed)
 //! - `nini info` show loaded skills/settings
 
 use anyhow::Result;
@@ -17,8 +16,8 @@ pub mod startup_ui;
 // (`provider_factory` uses `tool_registry`, `app` uses everything).
 pub(crate) mod acp;
 pub(crate) mod app;
-pub(crate) mod demo;
 pub(crate) mod info;
+pub(crate) mod print;
 pub(crate) mod prompt_setup;
 pub(crate) mod provider_factory;
 pub(crate) mod subagent;
@@ -90,8 +89,16 @@ struct Args {
     #[arg(short = 'p', long = "print")]
     print: Option<String>,
 
-    /// Provider name (`fixture | anthropic | openai | openai-responses | openai-compat | xfyun-maas | local-vision`).
-    #[arg(long, env = "NINI_PROVIDER", default_value = "fixture")]
+    /// Provider name (`anthropic | openai | openai-responses | openai-compat | xfyun-maas | local-vision`).
+    ///
+    /// 未指定时从 settings 文件（`~/.nini/agent/settings.json` 的
+    /// `default_model` 或 `provider`）解析真实 provider；解析不到就**明确
+    /// 报错**并给出配置指引，绝不静默跑 mock。
+    ///
+    /// `fixture`（脚本模拟的 mock）已删除，不再是合法 provider 名：显式
+    /// 点名它会原样流到 `build_provider`，被 unknown-provider 拒绝（exit 2），
+    /// 不会进入 mock。
+    #[arg(long, env = "NINI_PROVIDER", default_value = "")]
     provider: String,
 
     /// Model identifier.
@@ -297,8 +304,6 @@ struct Args {
 
 #[derive(Subcommand, Debug)]
 enum Cmd {
-    /// Run an autonomous demo task (no API key needed).
-    Demo { task: Option<String> },
     /// Show loaded skills and settings.
     Info,
     /// Serve the Agent Client Protocol on stdio (Orca's chat surface).
@@ -324,9 +329,8 @@ enum Cmd {
 #[allow(dead_code)]
 /// v0.9.0: default model.
 ///
-/// Was `test-model` — a placeholder that only means anything to the
-/// `fixture` provider, so `nini --provider openai-compat` without an
-/// explicit `--model` sent a model id no server has ever heard of and
+/// Was `test-model` — a placeholder, so `nini --provider openai-compat`
+/// without an explicit `--model` sent a model id no server has ever heard of and
 /// came back 404.
 ///
 /// v0.10.9: `MiniMax-M2.7-highspeed`. It is a real, fast model — and,
@@ -404,11 +408,14 @@ fn validate_tool_execution(raw: &str) -> Result<String, String> {
 
 /// The provider and the model the ACP surface talks to.
 ///
-/// The CLI's defaults are placeholders: `--provider` defaults to
-/// `fixture` (a scripted echo) and `--model` to `MiniMax-M2.7-highspeed`
-/// (a model only the operator's gateway serves). An ACP session has to do
-/// real work, so a placeholder is treated as "the user did not choose" and
-/// the settings file decides.
+/// The CLI's `--provider` is **unset** when the user did not choose one —
+/// it is never a placeholder that silently runs a mock: `fixture` is
+/// deleted entirely, not opt-in. `--model` defaults to
+/// `MiniMax-M2.7-highspeed` (a model only the operator's gateway serves).
+/// An ACP session has to do real work, so an unset provider is resolved
+/// from the settings file, and one that resolves to nothing refuses to
+/// start (see `app::resolve_startup_backend` and the unconfigured error it
+/// feeds).
 ///
 /// The rule itself lives in `app::resolve_startup_backend` — shared with the
 /// TUI startup, so one rule, one place, and the ACP path cannot drift from
@@ -618,7 +625,8 @@ async fn main() -> Result<()> {
     if offline {
         refuse(
             "--offline",
-            "no network calls. Every provider path makes them; use the `fixture` provider to run without a network".into(),
+            "no network calls. Every provider path makes them; nini has no offline provider mode"
+                .into(),
         );
     }
     if prompt_template.is_some() {
@@ -666,26 +674,17 @@ async fn main() -> Result<()> {
     app::init_logging(verbose);
 
     match cmd {
-        Some(Cmd::Demo { task }) => {
-            let task = task.unwrap_or_else(|| "find TODOs and fix them".to_string());
-            demo::run_demo(
-                &task,
-                &provider,
-                &model,
-                &fallback_keys,
-                &fallback_base_urls,
-                api_key.as_deref(),
-                &cli_cfg,
-            )
-            .await
-        }
         Some(Cmd::Info) => info::run_info().await,
         Some(Cmd::Acp) => {
             // The ACP surface talks to a real model, so the provider and the
             // model are resolved the way the TUI resolves them: the command
-            // line first, then the settings file, and only then the
-            // placeholder defaults (`fixture` cannot do real work).
+            // line first, then the settings file. `fixture` 已彻底删除——
+            // 解析不到的 provider（命令行没给、settings 也没有）不得抵达
+            // ACP 会话。
             let (acp_provider, acp_model) = acp_backend(&provider, &model);
+            if acp_provider.is_empty() {
+                return Err(app::unconfigured_provider_error());
+            }
             acp::run_acp(&acp_provider, &acp_model, cli_cfg).await
         }
         Some(Cmd::Workflow {
@@ -754,7 +753,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         None if print.is_some() => {
-            demo::run_print(
+            print::run_print(
                 print.as_deref().unwrap(),
                 &provider,
                 &model,
@@ -1058,7 +1057,7 @@ mod cli_wiring_tests {
     /// v0.15: the settings file alone must reach **both** assembly
     /// doors.
     ///
-    /// The TUI and the `nini demo` / `nini -p` entry (the two share one
+    /// The TUI and the `nini -p` entry (the two share one
     /// `assemble_run_config`) are two doors into the same `RunConfig`. A
     /// mode that reaches one and dies in the other is a mode that
     /// behaves differently depending on how nini was started — the exact
@@ -1086,17 +1085,9 @@ mod cli_wiring_tests {
             "the TUI door dropped the settings file's execution mode"
         );
 
-        // Door 2: `nini demo` / `nini -p` — one shared assembly
-        // function (`assemble_run_config`).
+        // Door 2: `nini -p` — the shared `assemble_run_config`.
         assert_eq!(
-            crate::demo::demo_run_config(&cfg, &settings, "test-model", String::new())
-                .tool_execution,
-            nini_core::tool::ToolExecutionMode::Sequential,
-            "the `nini demo` door (shared `assemble_run_config`) dropped the settings file's execution mode"
-        );
-
-        assert_eq!(
-            crate::demo::print_run_config(&cfg, &settings, "test-model", String::new())
+            crate::print::print_run_config(&cfg, &settings, "test-model", String::new())
                 .tool_execution,
             nini_core::tool::ToolExecutionMode::Sequential,
             "the `nini -p` door (shared `assemble_run_config`) dropped the settings file's execution mode"
@@ -1315,8 +1306,7 @@ mod cli_wiring_tests {
     ///
     /// There are **two** assembly paths, not three: the TUI's own
     /// `build_tui_run_config`, and the `assemble_run_config` that
-    /// `nini demo` (`demo_run_config`) and `nini -p`
-    /// (`print_run_config`) share.
+    /// `nini -p` (`print_run_config`) uses.
     #[test]
     fn the_settings_file_retry_block_reaches_both_assembly_doors() {
         let mut settings = nini_core::settings::Settings::default();
@@ -1344,19 +1334,9 @@ mod cli_wiring_tests {
             "the TUI door dropped the settings file's retry policy"
         );
 
-        // Door 2: `nini demo` / `nini -p` — one shared assembly
-        // function (`assemble_run_config`).
-        let demo_cfg = crate::demo::demo_run_config(&cfg, &settings, "test-model", String::new());
-        assert_eq!(
-            demo_cfg.retry.max_retries, 5,
-            "the `nini demo` door (shared `assemble_run_config`) dropped the settings file's retry policy"
-        );
-        assert_eq!(
-            demo_cfg.retry.base_delay_ms, 100,
-            "the `nini demo` door (shared `assemble_run_config`) dropped the settings file's retry policy"
-        );
-
-        let print_cfg = crate::demo::print_run_config(&cfg, &settings, "test-model", String::new());
+        // Door 2: `nini -p` — the shared `assemble_run_config`.
+        let print_cfg =
+            crate::print::print_run_config(&cfg, &settings, "test-model", String::new());
         assert_eq!(
             print_cfg.retry.max_retries, 5,
             "the `nini -p` door (shared `assemble_run_config`) dropped the settings file's retry policy"

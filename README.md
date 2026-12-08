@@ -19,7 +19,7 @@ rewrite*, *Rust implementation of Pi*, *Pi agent 的 Rust 版本*, *Pi 的 Rust 
 
 [![Status](https://img.shields.io/badge/status-v1.2.0-green)](https://github.com/jinxumi-oss/nini/releases)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-2545%20passing-green)](https://github.com/jinxumi-oss/nini/actions)
+[![Tests](https://img.shields.io/badge/tests-2565%20passing-green)](https://github.com/jinxumi-oss/nini/actions)
 [![Rust](https://img.shields.io/badge/rust-1.85%2B-orange)](https://www.rust-lang.org)
 
 nini is a Rust reimplementation of [Pi](https://github.com/earendil-works/pi),
@@ -108,7 +108,7 @@ What that means in practice, and nothing more:
   toolchain
 - **No license riders** — pure MIT, unlike forks carrying OpenAI/Anthropic
   redistribution restrictions
-- **2545 unit + integration tests**, including property-based SSE fuzz and
+- **2565 unit + integration tests**, including property-based SSE fuzz and
   end-to-end wire-format tests that drive a real HTTP server
 - **Built-in tools you can extend** — bash, read, write, edit, grep, find
 - **Streaming TUI** with slash-command autocomplete
@@ -172,15 +172,13 @@ curl -fsSL https://raw.githubusercontent.com/jinxumi-oss/nini/main/install.sh | 
 The installer places `nini` (and an `nini` launcher for legacy-pi installs)
 in `~/.local/bin`. Add it to your `PATH` if it isn't already.
 
-### Run with no API key (fixture provider)
+### Provider configuration
 
-```bash
-nini -p "echo hello"
-nini demo "find TODOs and fix them"
-```
-
-The fixture provider returns scripted responses so you can exercise every
-code path without spending a single token.
+`nini` talks to a real provider — there is no mock/fixture mode. If no
+provider is configured (no `NINI_PROVIDER`, no `--provider`, no
+`default_model` in `~/.nini/agent/settings.json`), every entry point
+(`nini`, `nini -p`, `nini acp`) refuses to start with an actionable
+error naming the three ways to configure one.
 
 ### Run with a real provider
 
@@ -216,9 +214,8 @@ hints. Type `/` to summon the slash-command autocomplete. Press
 |---|---|
 | `nini` | Launch interactive TUI (requires TTY) |
 | `nini -p "<task>"` | Single-shot print mode |
-| `nini demo [task]` | Scripted autonomous demo (no API key) |
 | `nini info` | Show loaded skills, settings, and provider |
-| `nini --provider <name>` | Use a specific provider (`anthropic`, `openai`, `openai-responses`, `openai-compat`, `fixture`) |
+| `nini --provider <name>` | Use a specific provider (`anthropic`, `openai`, `openai-responses`, `openai-compat`) |
 | `nini --model <id>` | Override the default model |
 | `nini --tool-execution <mode>` | Run one batch of tool calls at a time (`sequential`) or all at once (`parallel`, the default) |
 | `nini --help` / `--version` | Help / version |
@@ -479,7 +476,7 @@ crates/
 ├── nini-core/   # Agent loop, provider trait, tool trait, session, skills,
 │                 #   settings, compaction, message types
 ├── nini-ai/      # Anthropic + OpenAI + OpenAI-Responses + OpenAI-compat +
-│                 #   fixture provider + SSE parser
+│                 #   SSE parser（fixture 仅作测试替身，不在用户面）
 ├── nini-tools/   # bash, read, write, edit, grep, find
 ├── nini-session/ # JSONL v4 codec + legacy-v3 bridge
 ├── nini-tui/     # keys + state + render + runtime + slash commands + autocomplete

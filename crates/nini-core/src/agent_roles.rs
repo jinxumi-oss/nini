@@ -290,7 +290,8 @@ mod tests {
                 role
             );
             assert_eq!(
-                c.thinking, ThinkingLevel::Off,
+                c.thinking,
+                ThinkingLevel::Off,
                 "岗位 {:?} 思考必须关闭（实测思考循环会吃光预算）",
                 role
             );
@@ -301,8 +302,14 @@ mod tests {
     fn local_coder_for_worker() {
         // 编码岗用本地 Qwen3-Coder-30B，思考关闭。
         let c = get(RoleKind::Worker).expect("配置存在");
-        assert_eq!(c.provider, PROVIDER_LOCAL_CODER, "worker 应走本地 local-coder provider");
-        assert_eq!(c.model, MODEL_QWEN3_CODER_30B, "worker 应配本地 Qwen3-Coder-30B");
+        assert_eq!(
+            c.provider, PROVIDER_LOCAL_CODER,
+            "worker 应走本地 local-coder provider"
+        );
+        assert_eq!(
+            c.model, MODEL_QWEN3_CODER_30B,
+            "worker 应配本地 Qwen3-Coder-30B"
+        );
         assert_eq!(c.thinking, ThinkingLevel::Off, "worker 思考必须关闭");
     }
 

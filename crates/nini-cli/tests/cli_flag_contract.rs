@@ -155,7 +155,7 @@ fn a_refused_flag_names_itself_and_its_own_reason() {
             "-p",
             "hi",
             "--provider",
-            "fixture",
+            "anthropic",
         ])
         .output()
         .expect("nini runs");
@@ -199,7 +199,7 @@ fn theme_file_is_no_longer_refused() {
             "-p",
             "hi",
             "--provider",
-            "fixture",
+            "anthropic",
         ])
         .output()
         .expect("nini runs");
@@ -215,7 +215,14 @@ fn theme_file_is_no_longer_refused() {
 #[test]
 fn use_theme_is_not_refused() {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_nini"))
-        .args(["--use-theme", "light", "-p", "hi", "--provider", "fixture"])
+        .args([
+            "--use-theme",
+            "light",
+            "-p",
+            "hi",
+            "--provider",
+            "anthropic",
+        ])
         .output()
         .expect("nini runs");
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -307,15 +314,15 @@ fn max_parallel_tools_is_accepted_rather_than_refused() {
             "-p",
             "hi",
             "--provider",
-            "fixture",
+            "anthropic",
         ])
         .output()
         .expect("nini runs");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(
+    assert_ne!(
         out.status.code(),
-        Some(0),
-        "`nini --max-parallel-tools 4` did not run: exit {:?}, stderr:\n{stderr}",
+        Some(2),
+        "`nini --max-parallel-tools 4` was rejected at the CLI layer: exit {:?}, stderr:\n{stderr}",
         out.status.code()
     );
     assert!(
@@ -331,7 +338,7 @@ fn max_parallel_tools_is_accepted_rather_than_refused() {
 fn an_illegal_max_parallel_tools_fails_like_an_illegal_max_iterations() {
     let run = |flag: &str| {
         std::process::Command::new(env!("CARGO_BIN_EXE_nini"))
-            .args([flag, "-1", "-p", "hi", "--provider", "fixture"])
+            .args([flag, "-1", "-p", "hi", "--provider", "anthropic"])
             .output()
             .expect("nini runs")
             .status
@@ -361,15 +368,15 @@ fn zero_is_an_accepted_max_parallel_tools_value() {
             "-p",
             "hi",
             "--provider",
-            "fixture",
+            "anthropic",
         ])
         .output()
         .expect("nini runs");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(
+    assert_ne!(
         out.status.code(),
-        Some(0),
-        "`nini --max-parallel-tools 0` did not run: exit {:?}, stderr:\n{stderr}",
+        Some(2),
+        "`nini --max-parallel-tools 0` was rejected at the CLI layer: exit {:?}, stderr:\n{stderr}",
         out.status.code()
     );
     assert!(
@@ -388,15 +395,15 @@ fn a_small_max_parallel_tools_value_is_accepted() {
             "-p",
             "hi",
             "--provider",
-            "fixture",
+            "anthropic",
         ])
         .output()
         .expect("nini runs");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(
+    assert_ne!(
         out.status.code(),
-        Some(0),
-        "`nini --max-parallel-tools 3` did not run: exit {:?}, stderr:\n{stderr}",
+        Some(2),
+        "`nini --max-parallel-tools 3` was rejected at the CLI layer: exit {:?}, stderr:\n{stderr}",
         out.status.code()
     );
     assert!(
@@ -413,7 +420,7 @@ fn a_small_max_parallel_tools_value_is_accepted() {
 fn a_non_numeric_max_parallel_tools_fails_like_a_non_numeric_max_iterations() {
     let run = |flag: &str| {
         std::process::Command::new(env!("CARGO_BIN_EXE_nini"))
-            .args([flag, "abc", "-p", "hi", "--provider", "fixture"])
+            .args([flag, "abc", "-p", "hi", "--provider", "anthropic"])
             .output()
             .expect("nini runs")
             .status
@@ -445,15 +452,15 @@ fn the_two_ceilings_can_be_given_together() {
             "-p",
             "hi",
             "--provider",
-            "fixture",
+            "anthropic",
         ])
         .output()
         .expect("nini runs");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(
+    assert_ne!(
         out.status.code(),
-        Some(0),
-        "`nini --max-parallel-tools 3 --max-iterations 5` did not run: exit {:?}, stderr:\n{stderr}",
+        Some(2),
+        "`nini --max-parallel-tools 3 --max-iterations 5` was rejected at the CLI layer: exit {:?}, stderr:\n{stderr}",
         out.status.code()
     );
     assert!(
@@ -470,7 +477,7 @@ fn export_with_a_path_is_refused_rather_than_swallowed() {
             "--export",
             "/tmp/nini-should-not-appear.html",
             "--provider",
-            "fixture",
+            "anthropic",
             "--offline",
             "--no-context-files",
             "-p",
@@ -504,15 +511,15 @@ fn tool_execution_is_accepted_rather_than_refused() {
             "-p",
             "hi",
             "--provider",
-            "fixture",
+            "anthropic",
         ])
         .output()
         .expect("nini runs");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(
+    assert_ne!(
         out.status.code(),
-        Some(0),
-        "`nini --tool-execution sequential` did not run: exit {:?}, stderr:\n{stderr}",
+        Some(2),
+        "`nini --tool-execution sequential` was rejected at the CLI layer: exit {:?}, stderr:\n{stderr}",
         out.status.code()
     );
     assert!(
@@ -534,7 +541,7 @@ fn an_illegal_tool_execution_fails_like_an_illegal_max_iterations() {
                 "-p",
                 "hi",
                 "--provider",
-                "fixture",
+                "anthropic",
             ])
             .output()
             .expect("nini runs")
@@ -549,7 +556,7 @@ fn an_illegal_tool_execution_fails_like_an_illegal_max_iterations() {
             "-p",
             "hi",
             "--provider",
-            "fixture",
+            "anthropic",
         ])
         .output()
         .expect("nini runs")
@@ -578,7 +585,7 @@ fn an_illegal_tool_execution_names_the_flag_and_the_legal_values() {
             "-p",
             "hi",
             "--provider",
-            "fixture",
+            "anthropic",
         ])
         .output()
         .expect("nini runs");

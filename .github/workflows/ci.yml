@@ -212,12 +212,14 @@ jobs:
       # Exit 2 is intentional: no TTY + no args means "can't run TUI".
       - name: No-TTY fallback
         run: ./target/release/nini < /dev/null || true
-      - name: Print mode
-        run: ./target/release/nini --provider fixture -p "smoke test" < /dev/null
+      - name: Print mode refuses an unconfigured provider
+        run: |
+          if ./target/release/nini -p "smoke test" < /dev/null; then
+            echo "::error::nini -p should refuse an unconfigured provider, but exited 0"
+            exit 1
+          fi
       - name: Info
         run: ./target/release/nini info < /dev/null
-      - name: Demo
-        run: ./target/release/nini demo < /dev/null
 
   parity-target:
     name: parity target lock

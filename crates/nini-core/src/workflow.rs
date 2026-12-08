@@ -666,10 +666,7 @@ pub enum ParseResult {
 /// 循环里可能夹带与任务相关的元评论（试图执行后续岗位的动作等），标签外的
 /// 内容一律丢弃。找不到标签时退化为全文（向后兼容）。
 pub fn extract_facts(text: &str) -> String {
-    if let (Some(start), Some(end)) = (
-        text.find("<facts>"),
-        text.find("</facts>"),
-    ) {
+    if let (Some(start), Some(end)) = (text.find("<facts>"), text.find("</facts>")) {
         if end > start + "<facts>".len() {
             return text[start + "<facts>".len()..end].trim().to_string();
         }
@@ -710,7 +707,10 @@ fn split_inline_units(text: &str) -> String {
             if let Some(consumed) = match_unit_marker(&text[idx..]) {
                 starts.push(idx);
                 let marker_end = idx + consumed;
-                i = chars.iter().position(|&(ci, _)| ci >= marker_end).unwrap_or(chars.len());
+                i = chars
+                    .iter()
+                    .position(|&(ci, _)| ci >= marker_end)
+                    .unwrap_or(chars.len());
                 continue;
             }
         }
@@ -1103,11 +1103,15 @@ impl WorkflowEngine {
 
         // 3. planner。
         let planner_provider = providers.planner.clone();
-        let mut planner_agent =
-            match build_role_agent(RoleKind::Planner, planner_provider, tools.clone(), &task_dir) {
-                Some(a) => a,
-                None => return WorkflowResult::Failed("无法构建 planner agent".into()),
-            };
+        let mut planner_agent = match build_role_agent(
+            RoleKind::Planner,
+            planner_provider,
+            tools.clone(),
+            &task_dir,
+        ) {
+            Some(a) => a,
+            None => return WorkflowResult::Failed("无法构建 planner agent".into()),
+        };
         let planner_prompt = format!(
             "任务需求：\n{}\n\n调研事实：\n{}\n\n请制定计划，把计划分解为最小单元。严格使用规定格式输出。",
             requirement, facts_text
@@ -1275,11 +1279,15 @@ impl WorkflowEngine {
 
             // 6. verifier。
             let verifier_provider = providers.verifier.clone();
-            let mut verifier_agent =
-                match build_role_agent(RoleKind::Verifier, verifier_provider, tools.clone(), &task_dir) {
-                    Some(a) => a,
-                    None => return WorkflowResult::Failed("无法构建 verifier agent".into()),
-                };
+            let mut verifier_agent = match build_role_agent(
+                RoleKind::Verifier,
+                verifier_provider,
+                tools.clone(),
+                &task_dir,
+            ) {
+                Some(a) => a,
+                None => return WorkflowResult::Failed("无法构建 verifier agent".into()),
+            };
             let verifier_prompt = format!(
                 "任务需求：\n{}\n\n请验收以下执行结果，判断是否符合需求。\n\n变更记录：\n{}\n\n计划验收标准：\n{}",
                 requirement,
@@ -1546,8 +1554,9 @@ impl WorkflowEngine {
                                 return Err(format!("单元 {} 基线快照失败: {}", unit_id, e));
                             }
                         }
-                        let mut agent = build_role_agent(RoleKind::Worker, provider, tools, &task_dir_buf)
-                            .ok_or_else(|| "无法构建 worker agent".to_string())?;
+                        let mut agent =
+                            build_role_agent(RoleKind::Worker, provider, tools, &task_dir_buf)
+                                .ok_or_else(|| "无法构建 worker agent".to_string())?;
                         let out = run_role_with_budget(
                             &mut agent,
                             Stage::Worker,
@@ -1618,8 +1627,9 @@ impl WorkflowEngine {
             // 串行执行无并行组的单元
             for unit in &serial {
                 let provider = providers.worker.clone();
-                let mut agent = build_role_agent(RoleKind::Worker, provider, tools.clone(), task_dir)
-                    .ok_or_else(|| WorkflowResult::Failed("无法构建 worker agent".into()))?;
+                let mut agent =
+                    build_role_agent(RoleKind::Worker, provider, tools.clone(), task_dir)
+                        .ok_or_else(|| WorkflowResult::Failed("无法构建 worker agent".into()))?;
                 let writes: Vec<String> = unit
                     .files_writes
                     .iter()
@@ -2723,7 +2733,8 @@ mod tests {
             "scout 应走讯飞 spark-x2.6-4b"
         );
         assert_eq!(
-            cfg.reasoning, Some(crate::provider::ThinkingLevel::Off),
+            cfg.reasoning,
+            Some(crate::provider::ThinkingLevel::Off),
             "scout 思考必须关闭"
         );
     }
@@ -3188,7 +3199,14 @@ mod tests {
         };
 
         let result = engine
-            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None, None)
+            .run_workers(
+                &plan,
+                &providers,
+                ToolRegistry::new(),
+                &task_dir,
+                None,
+                None,
+            )
             .await;
         match result {
             Err(WorkflowResult::Stopped(msg)) => {
@@ -3224,7 +3242,14 @@ mod tests {
         };
 
         let result = engine
-            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None, None)
+            .run_workers(
+                &plan,
+                &providers,
+                ToolRegistry::new(),
+                &task_dir,
+                None,
+                None,
+            )
             .await;
         match result {
             Err(WorkflowResult::Stopped(msg)) => {
@@ -3259,7 +3284,14 @@ mod tests {
         };
 
         let result = engine
-            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None, None)
+            .run_workers(
+                &plan,
+                &providers,
+                ToolRegistry::new(),
+                &task_dir,
+                None,
+                None,
+            )
             .await;
         let changes = match result {
             Ok(c) => c,
@@ -3299,7 +3331,14 @@ mod tests {
         };
 
         let result = engine
-            .run_workers(&plan, &providers, ToolRegistry::new(), &work_dir, None, None)
+            .run_workers(
+                &plan,
+                &providers,
+                ToolRegistry::new(),
+                &work_dir,
+                None,
+                None,
+            )
             .await;
         assert!(matches!(result, Err(WorkflowResult::Stopped(_))));
         let _ = fs::remove_dir_all(work_dir);
@@ -3634,8 +3673,13 @@ mod tests {
             max_wall_clock_s: 0,
         };
         let provider = mock_with_usage("执行完成", 100, 0);
-        let mut agent = build_role_agent(RoleKind::Worker, provider, ToolRegistry::new(), &std::env::temp_dir())
-            .expect("worker agent 可构建");
+        let mut agent = build_role_agent(
+            RoleKind::Worker,
+            provider,
+            ToolRegistry::new(),
+            &std::env::temp_dir(),
+        )
+        .expect("worker agent 可构建");
         let out = run_role_with_budget(&mut agent, Stage::Worker, "执行", Some(budget), None).await;
         assert!(!out.is_ok(), "超限应返回 err，实际: {:?}", out.error());
         assert!(
@@ -3657,8 +3701,13 @@ mod tests {
         };
         let shared = WorkflowBudget::shared();
         let provider = mock_with_usage("执行完成", 100, 0);
-        let mut agent = build_role_agent(RoleKind::Worker, provider, ToolRegistry::new(), &std::env::temp_dir())
-            .expect("worker agent 可构建");
+        let mut agent = build_role_agent(
+            RoleKind::Worker,
+            provider,
+            ToolRegistry::new(),
+            &std::env::temp_dir(),
+        )
+        .expect("worker agent 可构建");
         let out = run_role_with_budget(
             &mut agent,
             Stage::Worker,
@@ -3687,8 +3736,13 @@ mod tests {
             max_wall_clock_s: 0,
         };
         let provider = mock_with_usage("执行完成", 100, 0);
-        let mut agent = build_role_agent(RoleKind::Worker, provider, ToolRegistry::new(), &std::env::temp_dir())
-            .expect("worker agent 可构建");
+        let mut agent = build_role_agent(
+            RoleKind::Worker,
+            provider,
+            ToolRegistry::new(),
+            &std::env::temp_dir(),
+        )
+        .expect("worker agent 可构建");
         let out = run_role_with_budget(&mut agent, Stage::Worker, "执行", Some(budget), None).await;
         assert!(out.is_ok(), "预算内应成功: {}", out.error());
     }
@@ -4314,7 +4368,14 @@ mod tests {
         };
 
         let result = engine
-            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None, None)
+            .run_workers(
+                &plan,
+                &providers,
+                ToolRegistry::new(),
+                &task_dir,
+                None,
+                None,
+            )
             .await;
         match result {
             Err(WorkflowResult::Stopped(msg)) => {
@@ -4353,7 +4414,14 @@ mod tests {
         };
 
         let result = engine
-            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None, None)
+            .run_workers(
+                &plan,
+                &providers,
+                ToolRegistry::new(),
+                &task_dir,
+                None,
+                None,
+            )
             .await;
         let changes = match result {
             Ok(c) => c,
@@ -4401,7 +4469,14 @@ mod tests {
 
         // u2 读的 a.rs 由依赖 u1 写出 → 前置满足，不应因 reads 缺失而停机
         let result = engine
-            .run_workers(&plan, &providers, ToolRegistry::new(), &task_dir, None, None)
+            .run_workers(
+                &plan,
+                &providers,
+                ToolRegistry::new(),
+                &task_dir,
+                None,
+                None,
+            )
             .await;
         let changes = match result {
             Ok(c) => c,

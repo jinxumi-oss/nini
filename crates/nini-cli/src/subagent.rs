@@ -260,9 +260,9 @@ impl SubagentTool {
                     // Pi's single token measure is input + cacheRead; accumulate
                     // it so the token budget can bind while the child runs.
                     Ok(AgentEvent::TurnEnd { usage, .. }) => {
-                        charged = charged
-                            .saturating_add(u64::from(usage.input_tokens)
-                                + u64::from(usage.cache_read_tokens));
+                        charged = charged.saturating_add(
+                            u64::from(usage.input_tokens) + u64::from(usage.cache_read_tokens),
+                        );
                         if let Some(limit) = max_input_tokens {
                             if charged > u64::from(limit) {
                                 failure = Some(format!(
@@ -522,15 +522,16 @@ impl Tool for SubagentTool {
             let ctx = ctx.clone();
             futures.push(async move {
                 let permit = self.limit.clone().acquire_owned().await;
-                let outcome = self.run_child(
-                    &item.task,
-                    &ctx,
-                    timeout_secs,
-                    item.max_input_tokens,
-                    item.model.as_deref(),
-                    item.thinking.as_deref(),
-                )
-                .await;
+                let outcome = self
+                    .run_child(
+                        &item.task,
+                        &ctx,
+                        timeout_secs,
+                        item.max_input_tokens,
+                        item.model.as_deref(),
+                        item.thinking.as_deref(),
+                    )
+                    .await;
                 drop(permit);
                 (index, outcome)
             });
@@ -880,7 +881,10 @@ mod tests {
 
         // No selector (the -p / ACP entries): the captured model stands.
         let static_tool = SubagentTool::with_model(provider, &ToolRegistry::new(), &base, None);
-        assert_eq!(static_tool.child_config(&ctx(), None, None).model, "model-from-startup");
+        assert_eq!(
+            static_tool.child_config(&ctx(), None, None).model,
+            "model-from-startup"
+        );
 
         // A selector with no opinion must not blank the model either.
         let blank: ModelResolver = Arc::new(|| None);
@@ -890,7 +894,10 @@ mod tests {
             &base,
             Some(blank),
         );
-        assert_eq!(quiet.child_config(&ctx(), None, None).model, "model-from-startup");
+        assert_eq!(
+            quiet.child_config(&ctx(), None, None).model,
+            "model-from-startup"
+        );
     }
 
     #[test]
@@ -977,7 +984,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_child_that_exceeds_its_input_token_budget_is_hard_killed() {
-        let provider: Arc<dyn Provider> = Arc::new(TokenEchoProvider { input_tokens: 2_000 });
+        let provider: Arc<dyn Provider> = Arc::new(TokenEchoProvider {
+            input_tokens: 2_000,
+        });
         let tool = SubagentTool::with_model(
             provider,
             &ToolRegistry::new(),
@@ -985,7 +994,10 @@ mod tests {
             None,
         );
         let out = tool
-            .execute(json!({"task": "big context", "max_input_tokens": 1_000}), ctx())
+            .execute(
+                json!({"task": "big context", "max_input_tokens": 1_000}),
+                ctx(),
+            )
             .await
             .expect("task must run");
         assert!(out.is_error, "budget breach is a failure: {}", out.content);
@@ -997,11 +1009,7 @@ mod tests {
         let details = out.details.as_ref().expect("details");
         let sub = &details["subagents"][0];
         assert_eq!(sub["failure_kind"], "TokenBudget", "{}", sub);
-        assert!(
-            sub["charged_tokens"].as_u64().unwrap() >= 2_000,
-            "{}",
-            sub
-        );
+        assert!(sub["charged_tokens"].as_u64().unwrap() >= 2_000, "{}", sub);
     }
 
     #[test]

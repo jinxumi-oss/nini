@@ -520,14 +520,13 @@ fn copy_finds_last_assistant_message() {
     }
 }
 
-/// The provider fallback must survive a model change.
+/// The provider-fallback state must survive a model change.
 ///
-/// The TUI falls back to the scripted fixture provider when the real
-/// one cannot be started, and says so once — in a transcript notice.
-/// A notice scrolls away, and `/model` used to write the model name
-/// straight into the state: the status bar went back to looking
-/// completely normal while the app was still talking to the fixture,
-/// and the user had no way to tell that no model would answer.
+/// When the real provider cannot be started, the state remembers the
+/// reason and says so once — in a transcript notice. A notice scrolls
+/// away, and `/model` used to write the model name straight into the
+/// state: the status bar went back to looking completely normal while
+/// no model would answer, and the user had no way to tell.
 #[test]
 fn changing_the_model_does_not_hide_the_provider_fallback() {
     let mut state = AppState::new("test");
