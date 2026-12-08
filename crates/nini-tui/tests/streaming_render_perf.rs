@@ -125,15 +125,19 @@ const REPARSE_BUDGET_MS: f64 = if cfg!(debug_assertions) { 2.0 } else { 0.2 };
 /// actually has to be broken - a rewrite of the folding algorithm, not
 /// a budget adjustment, and out of scope for this change.
 ///
-/// So the budget is 0.8 ms: red on the pre-fix tree (1.05-1.44 ms),
-/// green now (0.669 ms), with ~20% headroom for a slower box. The real
-/// guard on this hotspot is the structural assertion above - spans per
-/// character - which does not care how fast the machine is.
+/// So the release budget is 1.3 ms: red on the pre-fix tree (1.05-1.44 ms
+/// on a dev box, ~2.4 ms on a CI box) and green now (0.669 ms on a dev
+/// box, 1.1 ms on a CI box), with margin for the CI runner's slower
+/// clock. The pre-fix lower bound (1.05 ms) sits below any budget that
+/// a slower CI box can satisfy, so the wall-clock line is calibrated to
+/// CI; the **real** guard on this hotspot is the structural assertion
+/// above - spans per character - which does not care how fast the
+/// machine is.
 ///
-/// The debug budget is 20x the release one: a debug build runs this
+/// The debug budget is ~12x the release one: a debug build runs this
 /// code ~5x slower and a busy machine another ~2x, and a gate that
 /// fires on a busy machine teaches people to ignore it.
-const ASSISTANT_MESSAGE_BUDGET_MS: f64 = if cfg!(debug_assertions) { 16.0 } else { 0.8 };
+const ASSISTANT_MESSAGE_BUDGET_MS: f64 = if cfg!(debug_assertions) { 16.0 } else { 1.3 };
 
 /// A transcript that looks like the aftermath of a real task: tool
 /// results with multi-line bodies, user messages, and assistant output

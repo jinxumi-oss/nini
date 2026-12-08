@@ -11,21 +11,24 @@ mod scout_debug {
 
     #[tokio::test]
     async fn scout_stage_debug() {
+        // 与 planner_debug 同型：手动调试探针，非单元测试，会真实调用岗位配置的模型
+        // （当前 scout = 讯飞 spark-x2.6-4b，provider 取自 agent_roles 单一真源）。
+        // 只在显式开启（NINI_RUN_DEBUG_PROBES=1）时运行，否则跳过，避免常规套件
+        // 被 build_provider 的 exit(2) 或真实模型调用阻塞。
+        //
+        // 闸门必须在文件准备**之前**：/tmp/dsv4pro/test_chart.png 是本机特有的
+        // 路径，无条件复制会让没有该文件的机器（如 CI）在探针根本没打算运行时
+        // 就 panic（NotFound）。
+        if std::env::var_os("NINI_RUN_DEBUG_PROBES").is_none() {
+            eprintln!("[scout_debug] 未开启 NINI_RUN_DEBUG_PROBES，跳过探针");
+            return;
+        }
         // 建工作目录并放入 report.png（与引擎 E2E 相同的布局）
         let work = std::env::temp_dir().join("nini-scout-debug");
         let _ = std::fs::remove_dir_all(&work);
         std::fs::create_dir_all(&work).unwrap();
         std::fs::copy("/tmp/dsv4pro/test_chart.png", work.join("report.png")).unwrap();
         std::env::set_current_dir(&work).unwrap();
-
-        // 与 planner_debug 同型：手动调试探针，非单元测试，会真实调用岗位配置的模型
-        // （当前 scout = 讯飞 spark-x2.6-4b，provider 取自 agent_roles 单一真源）。
-        // 只在显式开启（NINI_RUN_DEBUG_PROBES=1）时运行，否则跳过，避免常规套件
-        // 被 build_provider 的 exit(2) 或真实模型调用阻塞。
-        if std::env::var_os("NINI_RUN_DEBUG_PROBES").is_none() {
-            eprintln!("[scout_debug] 未开启 NINI_RUN_DEBUG_PROBES，跳过探针");
-            return;
-        }
         let user_models = load_user_models_json();
         let scout_cfg = nini_core::agent_roles::get(RoleKind::Scout).expect("scout 岗位配置");
         let provider = crate::provider_factory::build_provider(

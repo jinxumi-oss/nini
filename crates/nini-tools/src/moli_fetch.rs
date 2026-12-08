@@ -273,23 +273,32 @@ async fn http_fetch(url: &str, timeout_ms: u64) -> Result<(Vec<u8>, Option<Strin
         .map_err(|e| ToolError::Io(format!("web_fetch http write failed: {e}")))?;
 
     // Read the header block until the end of the header terminator.
-    let mut buf = Vec::new();
+    //
+    // v1.2: the loop used to read into `buf` itself — `&mut Vec<u8>`
+    // coerces to a **zero-length** slice, and `Read` returns `Ok(0)` for
+    // an empty buffer without consuming anything. The first iteration
+    // saw `Ok(0)` and reported "header closed unexpectedly": the L1
+    // path could never succeed, and every fetch fell through to the
+    // moli fallback (the unit tests only passed on machines where the
+    // moli binary exists). Read into a scratch chunk and accumulate.
+    let mut buf: Vec<u8> = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
     let header_end;
     loop {
-        match tokio::io::AsyncReadExt::read(&mut stream, &mut buf).await {
-            Ok(n) => {
-                if n == 0 {
-                    return Err(ToolError::Io(format!(
-                        "web_fetch http header read closed unexpectedly for {url:?}"
-                    )));
-                }
+        let n = match tokio::io::AsyncReadExt::read(&mut stream, &mut chunk).await {
+            Ok(0) => {
+                return Err(ToolError::Io(format!(
+                    "web_fetch http header read closed unexpectedly for {url:?}"
+                )))
             }
+            Ok(n) => n,
             Err(e) => {
                 return Err(ToolError::Io(format!(
                     "web_fetch http header read failed for {url:?}: {e}"
                 )))
             }
-        }
+        };
+        buf.extend_from_slice(&chunk[..n]);
         if let Some(pos) = find_header_end(&buf) {
             header_end = pos;
             break;
@@ -308,11 +317,16 @@ async fn http_fetch(url: &str, timeout_ms: u64) -> Result<(Vec<u8>, Option<Strin
         .trim()
         .to_string();
 
-    // Body: read the rest of the stream (Connection: close → EOF).
-    let body = timeout(Duration::from_millis(timeout_ms), read_to_end(&mut stream))
+    // Body: the bytes after the header terminator **inside the chunk
+    // already read** (a small response can arrive in one read, and the
+    // header loop consumed it) plus whatever is still in flight.
+    // `Connection: close` → read to EOF.
+    let mut body = buf[header_end..].to_vec();
+    let mut rest = timeout(Duration::from_millis(timeout_ms), read_to_end(&mut stream))
         .await
         .map_err(|_| ToolError::Io(format!("web_fetch http body read timed out for {url:?}")))?
         .map_err(|e| ToolError::Io(format!("web_fetch http body read failed: {e}")))?;
+    body.append(&mut rest);
 
     Ok((body, Some(status_line)))
 }
@@ -356,13 +370,19 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
 }
 
 /// Read `stream` to EOF (bounded by `timeout_ms`).
+///
+/// v1.2: this used to read into the output `Vec` itself — a zero-length
+/// slice — so the first `read` returned `Ok(0)` and the body was always
+/// empty. Read into a scratch chunk and extend.
 async fn read_to_end<R: tokio::io::AsyncRead + Unpin>(stream: &mut R) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
+    let mut chunk = [0u8; 4096];
     loop {
-        let n = stream.read(&mut out).await.map_err(|e| e.to_string())?;
+        let n = stream.read(&mut chunk).await.map_err(|e| e.to_string())?;
         if n == 0 {
             return Ok(out);
         }
+        out.extend_from_slice(&chunk[..n]);
     }
 }
 
@@ -607,7 +627,7 @@ fn return_output(content: &str, _truncated: u64) -> ToolOutput {
 mod tests {
     use super::*;
     use nini_core::tool::Tool;
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::thread;
 
@@ -626,6 +646,27 @@ mod tests {
                     Ok(s) => s,
                     Err(_) => continue,
                 };
+                // v1.2: drain the request before responding. A socket
+                // closed with unread bytes in its receive buffer sends
+                // **RST**, which races the client's read of the response
+                // — intermittently the RST wins and the L1 fetch fails
+                // into the moli fallback. Reading the request (it ends
+                // with `\r\n\r\n`) first turns the close into a clean
+                // FIN.
+                let mut req = [0u8; 4096];
+                let mut got = 0;
+                while got < req.len() {
+                    match stream.read(&mut req[got..]) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            got += n;
+                            if req[..got].windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
                 let resp = if body.len() > 0 {
                     format!(
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -699,6 +740,35 @@ mod tests {
         assert!(
             out.content.contains("{\"items\""),
             "JSON body must be verbatim: {out:?}"
+        );
+    }
+
+    /// v1.2: the regression assertion for the L1 read fix.
+    ///
+    /// The L1 HTTP path used to read into an empty slice (`Read` returns
+    /// `Ok(0)` for a zero-length buffer), so every fetch failed into the
+    /// moli fallback — the existing tests only passed on machines where
+    /// the moli binary exists. This test pins the opposite: with a
+    /// moli path that **cannot** exist, a rich-HTML URL must still come
+    /// back through L1, proving the fallback was never taken.
+    #[tokio::test]
+    async fn l1_http_serves_rich_html_without_moli() {
+        let url = mock_http(RICH_HTML.as_bytes().to_vec()).await;
+        let tool = MoliFetchTool::with_moli_path("/nonexistent/moli-binary-for-test");
+        let out = tool
+            .execute(
+                json!({"url": url, "format": "markdown"}),
+                ToolContext::default(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            !out.is_error,
+            "L1 must serve rich HTML without spawning moli: {out:?}"
+        );
+        assert!(
+            out.content.contains("Lorem ipsum"),
+            "L1 content lost: {out:?}"
         );
     }
 

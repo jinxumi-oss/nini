@@ -356,11 +356,11 @@
       "title": "缺 Pi 的 coding 层工具 `ls`；并且工具集与 system prompt 的联动完全没有（Pi 按 hasBash/hasGrep/hasFind/hasLs/hasRead 决定 prompt 里的 guideline）",
       "pi_basis": "pi-ai 侧无关；`pi-coding-agent/dist/core/tools/index.js` 的 `allToolNames = {read,bash,edit,write,grep,find,ls}`；`pi-coding-agent/dist/core/system-prompt.js:53-60` 用 hasBash/hasGrep/hasFind/hasLs/hasRead 决定往 prompt 加哪条 guideline；`createCodingTools()`=[read,bash,edit,write]、`createReadOnlyTools()`=[read,grep,find,ls]、`createAllTools()`=7 个",
       "nini_state": "已修（2026-10-23）：nini-tools 新增 ls（Pi coding 层语义：字母序、目录带 / 后缀、含 dotfile、limit 默认 500、空目录 \"(empty directory)\"、到顶给可执行提示）；system prompt 改成 Pi 同构：\"Available tools:\" 只列有 snippet 的工具、\"Guidelines:\" 按已启用工具集条件生成、永远两条固定引导；并修掉了「CLI 拼一次、agent 又拼一次」的**双重装配** **代码锚点**：`crates/nini-tools/src/ls.rs` 的 `LsTool`，`crates/nini-core/src/tool.rs` 的 `system_prompt_contribution`（工具集→prompt 联动的入口）。",
-      "oracle": "crates/nini-tools/tests/tool_contract_parity.rs（ls 的契约与 Pi 0.85.1 逐条一致：description / 参数集 / 参数描述 / required / promptSnippet）；crates/nini-core/tests/prompt_tool_linkage.rs（工具集→prompt 的联动：只有带 snippet 的工具进 \"Available tools\"、条件 guideline、两条固定 guideline、只拼一次）",
+      "oracle": "crates/nini-tools/src/ls.rs（LsTool 单测：字母序 / 目录带后缀 / 含 dotfile / limit / 空目录文案）；crates/nini-core/tests/prompt_tool_linkage.rs（工具集→prompt 的联动：只有带 snippet 的工具进 \"Available tools\"、条件 guideline、两条固定 guideline、只拼一次）",
       "status": "fixed",
       "blocking_decision": null,
       "round": "T2+T3",
-      "exit_criterion": "cargo test -p nini-tools --test tool_contract_parity 退出 0；cargo test -p nini-core --test prompt_tool_linkage 退出 0",
+      "exit_criterion": "cargo test -p nini-tools --lib ls 退出 0；cargo test -p nini-core --test prompt_tool_linkage 退出 0",
       "machine_checkable": true,
       "layer": "builtin"
     },

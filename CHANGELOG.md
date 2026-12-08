@@ -74,8 +74,8 @@
 
 **质量门**
 
-- 2574 tests, all green。本版新增用例 35 条：子代理 13、注册过滤 4、错误文本 3、
-  循环接线 1、`/resume` 11、fixture opt-in 3。
+- 2576 tests, all green。本版新增用例 37 条：子代理 13、注册过滤 4、错误文本 3、
+  循环接线 1、`/resume` 11、fixture opt-in 3、keymap scratch 竞态 1、moli L1 1。
 - 变异验证（各自会红）：去掉失败接线 / 并发上限 4→8 / 子工具集回退父全集 /
   去掉实时模型覆盖。
 - 版本号三处对齐（`Cargo.toml` / `nini --version` / 本文件首段）；`~/.local/bin/nini`
