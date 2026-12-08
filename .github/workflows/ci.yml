@@ -213,7 +213,11 @@ jobs:
       - name: No-TTY fallback
         run: ./target/release/nini < /dev/null || true
       - name: Print mode refuses an unconfigured provider
-        run: ./target/release/nini -p "smoke test" < /dev/null; test $? -ne 0
+        run: |
+          if ./target/release/nini -p "smoke test" < /dev/null; then
+            echo "::error::nini -p should refuse an unconfigured provider, but exited 0"
+            exit 1
+          fi
       - name: Info
         run: ./target/release/nini info < /dev/null
 
