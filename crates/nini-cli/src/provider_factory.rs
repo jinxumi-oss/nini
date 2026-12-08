@@ -14,12 +14,11 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 
-use nini_ai::fixture::{FixtureTurn, ProgrammedProvider};
 use nini_ai::provider_registry::{
     self, ProviderEntry, API_ANTHROPIC_MESSAGES, API_OPENAI_COMPLETIONS, API_OPENAI_RESPONSES,
 };
 use nini_core::config_value::resolve_config_value_detailed;
-use nini_core::provider::{Provider, Usage};
+use nini_core::provider::Provider;
 use nini_core::settings::{ModelsJson, ProviderCompat, ProviderConfig, ThinkingLevelMap};
 
 use nini_ai::openai::{MaxTokensField, OpenAiCompat};
@@ -1213,7 +1212,6 @@ pub(crate) fn env_guard() -> std::sync::MutexGuard<'static, ()> {
 
 pub fn build_provider(
     provider: &str,
-    turns: Vec<Vec<FixtureTurn>>,
     fallback_keys: &[String],
     fallback_base_urls: &[String],
     api_key_override: Option<&str>,
@@ -1262,7 +1260,6 @@ pub fn build_provider(
         );
     }
     match provider {
-        "fixture" => Ok(Arc::new(ProgrammedProvider::from_turns(turns))),
         "anthropic" => {
             build_anthropic_with_fallbacks(api_key_override, fallback_keys, fallback_base_urls)
         }
@@ -1580,115 +1577,9 @@ pub(crate) fn make_anthropic(
     p
 }
 
-/// Parse scripted turns from `NINI_TUI_FIXTURE_TURNS`.
-///
-/// Format: a JSON array of arrays of objects. Each inner array is one
-/// agent turn's events. Each object has a `kind` field:
-///   - `{"kind":"text","text":"..."}`                 → FixtureTurn::Text
-///   - `{"kind":"tool","name":"bash","args":{...}}`   → FixtureTurn::ToolCall
-///   - `{"kind":"stop","stop_reason":"end_turn"}`     → FixtureTurn::Stop
-/// Any other shape fails the parse and the env var is ignored.
-pub(crate) fn parse_scripted_turns(raw: &str) -> Option<Vec<Vec<FixtureTurn>>> {
-    let parsed: serde_json::Value = serde_json::from_str(raw).ok()?;
-    let arr = parsed.as_array()?;
-    let mut out: Vec<Vec<FixtureTurn>> = Vec::with_capacity(arr.len());
-    for turn_value in arr {
-        let turn_arr = turn_value.as_array()?;
-        let mut turn: Vec<FixtureTurn> = Vec::with_capacity(turn_arr.len());
-        for item in turn_arr {
-            let obj = item.as_object()?;
-            let kind = obj.get("kind")?.as_str()?;
-            match kind {
-                "text" => turn.push(FixtureTurn::Text(obj.get("text")?.as_str()?.to_string())),
-                "tool" => {
-                    let name = obj.get("name")?.as_str()?.to_string();
-                    let args = obj.get("args").cloned().unwrap_or(serde_json::Value::Null);
-                    turn.push(FixtureTurn::ToolCall { name, args });
-                }
-                "stop" => {
-                    let stop_reason = obj
-                        .get("stop_reason")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("end_turn")
-                        .to_string();
-                    turn.push(FixtureTurn::Stop {
-                        stop_reason,
-                        usage: Usage::default(),
-                    });
-                }
-                _ => return None,
-            }
-        }
-        out.push(turn);
-    }
-    Some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parse_scripted_turns_empty_input() {
-        assert!(parse_scripted_turns("").is_none());
-        assert!(parse_scripted_turns("not json").is_none());
-    }
-
-    #[test]
-    fn parse_scripted_turns_text_event() {
-        let raw = r#"[ [{"kind":"text","text":"hi"}] ]"#;
-        let parsed = parse_scripted_turns(raw).unwrap();
-        assert_eq!(parsed.len(), 1);
-        assert_eq!(parsed[0].len(), 1);
-        match &parsed[0][0] {
-            FixtureTurn::Text(t) => assert_eq!(t, "hi"),
-            _ => panic!("expected Text"),
-        }
-    }
-
-    #[test]
-    fn parse_scripted_turns_tool_call() {
-        let raw = r#"[ [{"kind":"tool","name":"bash","args":{"command":"ls"}}] ]"#;
-        let parsed = parse_scripted_turns(raw).unwrap();
-        match &parsed[0][0] {
-            FixtureTurn::ToolCall { name, args } => {
-                assert_eq!(name, "bash");
-                assert_eq!(args["command"], "ls");
-            }
-            _ => panic!("expected ToolCall"),
-        }
-    }
-
-    #[test]
-    fn parse_scripted_turns_stop_event() {
-        let raw = r#"[ [{"kind":"stop","stop_reason":"end_turn"}] ]"#;
-        let parsed = parse_scripted_turns(raw).unwrap();
-        match &parsed[0][0] {
-            FixtureTurn::Stop { stop_reason, .. } => {
-                assert_eq!(stop_reason, "end_turn");
-            }
-            _ => panic!("expected Stop"),
-        }
-    }
-
-    #[test]
-    fn parse_scripted_turns_mixed_turn() {
-        let raw = r#"[
-            [
-                {"kind":"text","text":"first"},
-                {"kind":"tool","name":"bash","args":{"command":"x"}},
-                {"kind":"stop","stop_reason":"end_turn"}
-            ]
-        ]"#;
-        let parsed = parse_scripted_turns(raw).unwrap();
-        assert_eq!(parsed[0].len(), 3);
-    }
-
-    #[test]
-    fn parse_scripted_turns_unknown_kind_returns_none() {
-        let raw = r#"[{"kind":"weird","data":"x"}]"#;
-        assert!(parse_scripted_turns(raw).is_none());
-    }
 
     // ---- v0.9.0: `--api-key` actually overrides the env var ----
     //
@@ -1906,7 +1797,7 @@ mod tests {
         // which every caller of this helper goes through — see the note
         // there about why it is not taken here.
         let models = nini_core::settings::load_user_models_json();
-        build_provider(provider, Vec::new(), &[], &[], key, Some(&models))
+        build_provider(provider, &[], &[], key, Some(&models))
     }
 
     // ---- v0.13: a provider the user's `models.json` declares ----
@@ -2145,7 +2036,7 @@ mod tests {
         // whose verdict depends on someone else's shell is not a test.
         let _guard = nini_core::paths::agent_lock();
         let models = nini_core::settings::load_user_models_json();
-        let provider = build_provider("openai", Vec::new(), &[], &[], Some("k"), Some(&models));
+        let provider = build_provider("openai", &[], &[], Some("k"), Some(&models));
         assert!(provider.is_ok(), "the built-in branch still builds it");
     }
 

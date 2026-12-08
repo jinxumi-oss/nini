@@ -275,7 +275,6 @@ async fn a_429_on_the_primary_key_is_answered_by_the_next_key() {
 
     let provider = build_provider(
         "xfyun",
-        Vec::new(),
         &["second-key".to_string()],
         &[secondary.uri()],
         None,
@@ -332,7 +331,6 @@ async fn the_built_in_openai_compat_path_rotates_to_the_next_key() {
         std::env::set_var("OPENAI_BASE_URL", primary.uri());
         let built = build_provider(
             "openai-compat",
-            Vec::new(),
             &["second-key".to_string()],
             &[secondary.uri()],
             Some("primary-key"),
@@ -623,7 +621,6 @@ async fn a_429_on_the_primary_anthropic_key_is_answered_by_the_next_key() {
 
     let provider = build_provider(
         "my-anthropic",
-        Vec::new(),
         &["second-key".to_string()],
         &[secondary.uri()],
         None,
@@ -786,7 +783,6 @@ async fn a_429_on_the_primary_responses_key_is_answered_by_the_next_key() {
 
     let provider = build_provider(
         "my-responses",
-        Vec::new(),
         &["second-key".to_string()],
         &[secondary.uri()],
         None,

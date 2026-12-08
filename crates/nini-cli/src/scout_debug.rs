@@ -32,8 +32,13 @@ mod scout_debug {
         let user_models = load_user_models_json();
         let scout_cfg = nini_core::agent_roles::get(RoleKind::Scout).expect("scout 岗位配置");
         let provider = crate::provider_factory::build_provider(
-            scout_cfg.provider, Vec::new(), &[], &[], None, Some(&user_models),
-        ).expect("scout 岗位 provider 构造");
+            scout_cfg.provider,
+            &[],
+            &[],
+            None,
+            Some(&user_models),
+        )
+        .expect("scout 岗位 provider 构造");
 
         let mut reg = ToolRegistry::new();
         for t in [

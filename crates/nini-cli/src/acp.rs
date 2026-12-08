@@ -163,7 +163,6 @@ pub(crate) async fn run_acp(
     let user_models = load_user_models_json();
     let provider_impl = provider_factory::build_provider(
         provider_name,
-        Vec::new(),
         &tool_cfg.fallback_keys,
         &tool_cfg.fallback_base_urls,
         tool_cfg.api_key.as_deref(),
@@ -359,7 +358,7 @@ fn build_session(cwd: &PathBuf, context: &AcpContext) -> Result<AcpSession> {
         &context_files,
     );
     let config =
-        crate::demo::print_run_config(&context.tool_cfg, &settings, &context.model, system);
+        crate::print::print_run_config(&context.tool_cfg, &settings, &context.model, system);
     // v1.1: the ACP door gets `task` too, otherwise an Orca session is less
     // capable than a terminal one on the same machine.
     crate::subagent::install(

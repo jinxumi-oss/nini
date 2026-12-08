@@ -17,7 +17,7 @@ TypeScript AI coding agent）的 **Rust 重写版**：同样的 `~/.pi/agent` �
 
 [![Status](https://img.shields.io/badge/status-v1.2.0-green)](https://github.com/jinxumi-oss/nini/releases)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-2545%20passing-green)](https://github.com/jinxumi-oss/nini/actions)
+[![Tests](https://img.shields.io/badge/tests-2567%20passing-green)](https://github.com/jinxumi-oss/nini/actions)
 [![Rust](https://img.shields.io/badge/rust-1.85%2B-orange)](https://www.rust-lang.org)
 
 nini 是 [Pi](https://github.com/earendil-works/pi)（Mario Zechner 写的
@@ -86,7 +86,7 @@ nini 里的任何错误都由我们自己承担，与 Pi 无关。如果 Pi 上�
 
 - **单个 6.7 MiB 可执行文件**（压缩后 2.5 MB），取代一整套 Node.js 工具链
 - **无授权附加条款**——纯 MIT，不像某些带着 OpenAI/Anthropic 再分发限制的分支
-- **2545 个单元 + 集成测试**，含基于属性的 SSE 模糊测试，以及会真的拉起
+- **2567 个单元 + 集成测试**，含基于属性的 SSE 模糊测试，以及会真的拉起
   HTTP 服务器的端到端线格式测试
 - **内置工具可扩展**——bash、read、write、edit、grep、find
 - **流式 TUI**，带斜杠命令自动补全
@@ -95,7 +95,7 @@ nini 里的任何错误都由我们自己承担，与 Pi 无关。如果 Pi 上�
 
 | 领域 | 已实现 |
 |---|---|
-| **Provider** | Anthropic、OpenAI（Chat + Responses）、OpenAI-compatible（任何 `/v1/chat/completions`）、fixture（离线测试） |
+| **Provider** | Anthropic、OpenAI（Chat + Responses）、OpenAI-compatible（任何 `/v1/chat/completions`） |
 | **默认模型** | `MiniMax-M2.7-highspeed`——用 `--model` 或 `/model` 覆盖 |
 | **工具** | `bash`（进程树 kill、超时、SIGTERM→SIGKILL）、`read`、`write`（原子写）、`edit`（精确匹配）、`grep`（正则 + .gitignore）、`find`（glob + .gitignore） |
 | **TUI** | ratatui + crossterm，readline 式编辑、kill ring、历史回溯、斜杠命令补全下拉、命令面板（Ctrl+Shift+K）、transcript 搜索（Ctrl+F）、外部编辑器（Ctrl+G） |
@@ -126,14 +126,12 @@ curl -fsSL https://raw.githubusercontent.com/jinxumi-oss/nini/main/install.sh | 
 安装脚本把 `nini`（以及给旧版 pi 安装用的 `nini` 启动器）放进
 `~/.local/bin`。如果它还不在 `PATH` 里，把这个目录加进去。
 
-### 不配 API key 先跑起来（fixture provider）
+### Provider 配置
 
-```bash
-nini -p "echo hello"
-nini demo "find TODOs and fix them"
-```
-
-fixture provider 返回写好的脚本回复，让你不花一个 token 也能走遍每条代码路径。
+`nini` 只跟真实 provider 对话——没有 mock/fixture 模式。没有配置 provider
+（没有 `NINI_PROVIDER`、没有 `--provider`、`~/.nini/agent/settings.json` 里
+也没有 `default_model`）时，每个入口（`nini`、`nini -p`、`nini acp`）都会
+带着可操作的报错拒绝启动，并列出三种配置方式。
 
 ### 接真 provider
 
@@ -168,9 +166,8 @@ nini
 |---|---|
 | `nini` | 启动交互式 TUI（需要 TTY） |
 | `nini -p "<task>"` | 单次 print 模式 |
-| `nini demo [task]` | 脚本化自主演示（不需要 API key） |
 | `nini info` | 显示已加载的 skills、settings 和 provider |
-| `nini --provider <name>` | 指定 provider（`anthropic`、`openai`、`openai-responses`、`openai-compat`、`fixture`） |
+| `nini --provider <name>` | 指定 provider（`anthropic`、`openai`、`openai-responses`、`openai-compat`） |
 | `nini --model <id>` | 覆盖默认模型 |
 | `nini --tool-execution <mode>` | 一批工具调用逐个跑（`sequential`）或全部一起跑（`parallel`，默认） |
 | `nini --help` / `--version` | 帮助 / 版本 |
@@ -397,7 +394,7 @@ crates/
 ├── nini-core/   # Agent 循环、provider trait、tool trait、session、skills、
 │                 #   settings、压缩、消息类型
 ├── nini-ai/      # Anthropic + OpenAI + OpenAI-Responses + OpenAI-compat +
-│                 #   fixture provider + SSE 解析器
+│                 #   SSE 解析器（fixture 仅作测试替身，不在用户面）
 ├── nini-tools/   # bash、read、write、edit、grep、find
 ├── nini-session/ # JSONL v4 编解码 + 旧版 v3 桥接
 ├── nini-tui/     # 按键 + 状态 + 渲染 + 运行时 + 斜杠命令 + 自动补全

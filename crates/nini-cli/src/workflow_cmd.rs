@@ -41,8 +41,7 @@ pub(crate) async fn run_workflow(
     // 共享 provider = 主力模型（与 TUI 启动同一条解析规则：
     // 显式旗标优先，其次 settings.default_model。workflow 子命令不带
     // --provider/--model，传空串即「未指定」，回落 settings；解析不到
-    // 则报错退出，绝不静默 mock（fixture 是显式 opt-in，不是缺配置的
-    // 兜底）。
+    // 则报错退出，绝不静默 mock。
     let mut cfg = crate::app::AppConfig::for_tool_selection();
     let settings = nini_core::settings::load_settings(&cwd);
     let (provider_name, model_name) =
@@ -57,18 +56,13 @@ pub(crate) async fn run_workflow(
     cfg.provider = provider_name;
     cfg.model = model_name;
 
-    let (workflow_provider, provider_error) = match crate::app::build_provider_or_fallback(
-        &cfg, Vec::new(), &user_models
-    ) {
-        Ok(t) => t,
+    let workflow_provider = match crate::app::build_provider_or_fallback(&cfg, &user_models) {
+        Ok(p) => p,
         Err(e) => {
             eprintln!("[workflow] 错误：共享 provider 构造失败，中止并报错：{e}");
             std::process::exit(1);
         }
     };
-    if let Some(e) = provider_error {
-        eprintln!("[workflow] 警告：共享 provider 构造回落：{e}");
-    }
 
     // 按岗位构造 provider：每岗连各自的模型服务（scout/planner/verifier →
     // 讯飞 spark-x2.6-4b，gate → 讯飞 spark-x2.6，worker → 本地 8793）。

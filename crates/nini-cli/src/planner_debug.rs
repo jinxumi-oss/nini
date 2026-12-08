@@ -24,8 +24,13 @@ mod planner_debug {
         let user_models = load_user_models_json();
         let planner_cfg = nini_core::agent_roles::get(RoleKind::Planner).expect("planner 岗位配置");
         let provider = crate::provider_factory::build_provider(
-            planner_cfg.provider, Vec::new(), &[], &[], None, Some(&user_models),
-        ).expect("planner 岗位 provider 构造");
+            planner_cfg.provider,
+            &[],
+            &[],
+            None,
+            Some(&user_models),
+        )
+        .expect("planner 岗位 provider 构造");
 
         let mut reg = ToolRegistry::new();
         for t in [

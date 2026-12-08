@@ -168,9 +168,8 @@ fn every_thin_shell_builds_a_provider() {
 
     with_env(&vars, || {
         for entry in entries {
-            let provider =
-                provider_factory::build_provider(entry.id, Vec::new(), &[], &[], None, None)
-                    .unwrap_or_else(|e| panic!("薄壳 {} 构造不出来: {e}", entry.id));
+            let provider = provider_factory::build_provider(entry.id, &[], &[], None, None)
+                .unwrap_or_else(|e| panic!("薄壳 {} 构造不出来: {e}", entry.id));
             assert!(
                 !provider.name().is_empty(),
                 "{} 构造出来了却没有名字",
@@ -194,15 +193,9 @@ fn every_provider_in_the_registry_is_known_to_the_factory() {
 
     with_env(&vars, || {
         for entry in provider_registry::all() {
-            let provider = provider_factory::build_provider(
-                entry.id,
-                Vec::new(),
-                &[],
-                &[],
-                Some("test-key"),
-                None,
-            )
-            .unwrap_or_else(|e| panic!("清单里的 {} 构造不出来: {e}", entry.id));
+            let provider =
+                provider_factory::build_provider(entry.id, &[], &[], Some("test-key"), None)
+                    .unwrap_or_else(|e| panic!("清单里的 {} 构造不出来: {e}", entry.id));
             assert!(
                 !provider.name().is_empty(),
                 "{} 在清单里，却构造不出 provider",
@@ -271,9 +264,8 @@ fn the_base_url_override_is_the_url_the_provider_talks_to() {
         ("TOGETHER_API_KEY", Some("key-from-the-environment")),
     ];
     with_env(&vars, || {
-        let provider =
-            provider_factory::build_provider("together", Vec::new(), &[], &[], None, None)
-                .expect("薄壳能构造出 provider");
+        let provider = provider_factory::build_provider("together", &[], &[], None, None)
+            .expect("薄壳能构造出 provider");
         send_one(&runtime, &provider);
     });
 
@@ -313,15 +305,9 @@ fn a_thin_shell_declared_in_models_json_falls_back_to_the_provider_env_var() {
     with_env(
         &[("TOGETHER_API_KEY", Some("key-from-the-environment"))],
         || {
-            let provider = provider_factory::build_provider(
-                "together",
-                Vec::new(),
-                &[],
-                &[],
-                None,
-                Some(&models),
-            )
-            .expect("models.json 里的薄壳能构造出 provider");
+            let provider =
+                provider_factory::build_provider("together", &[], &[], None, Some(&models))
+                    .expect("models.json 里的薄壳能构造出 provider");
             send_one(&runtime, &provider);
         },
     );
