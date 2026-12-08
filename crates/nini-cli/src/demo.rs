@@ -132,6 +132,14 @@ pub(crate) async fn run_demo(
     api_key: Option<&str>,
     tool_cfg: &crate::app::AppConfig,
 ) -> Result<()> {
+    // demo 是「无需 API key 的演示」：provider 未指定时用 "fixture"
+    // （脚本模拟）——这是 demo 入口自己的显式默认，不是全局兜底；用户
+    // 显式给了 provider（含 NINI_PROVIDER 环境变量）就尊重用户值。
+    let provider = if provider.is_empty() {
+        "fixture"
+    } else {
+        provider
+    };
     eprintln!("[demo] task: {task}");
     eprintln!("[demo] provider: {provider} | model: {model}");
     eprintln!();
@@ -277,6 +285,13 @@ pub(crate) async fn run_print(
 ) -> Result<()> {
     let cwd = std::env::current_dir()?;
     let settings = load_settings(&cwd);
+    // provider 未指定时从 settings 解析（与 TUI/ACP 共用
+    // `resolve_startup_backend` 同一条规则）；解析后仍无 → 报错退出，
+    // 绝不静默 mock。显式 `--provider fixture` 时走 mock（opt-in）。
+    let (provider, model) = crate::app::resolve_startup_backend(provider, model, &settings);
+    if provider.is_empty() {
+        return Err(crate::app::unconfigured_provider_error());
+    }
     let skills = load_skills(&cwd);
     let skills_prompt = format_skills_for_prompt(&skills.skills);
     let turns = vec![vec![
@@ -291,7 +306,7 @@ pub(crate) async fn run_print(
     // configuration.
     let user_models = nini_core::settings::load_user_models_json();
     let provider_impl = provider_factory::build_provider(
-        provider,
+        &provider,
         turns,
         fallback_keys,
         fallback_base_urls,
@@ -317,7 +332,7 @@ pub(crate) async fn run_print(
         &skills_prompt,
         &context_files,
     );
-    let config = print_run_config(tool_cfg, &settings, model, system);
+    let config = print_run_config(tool_cfg, &settings, &model, system);
     // v1.1: `-p` gets the `task` tool too. A capability that exists in the
     // TUI and evaporates in the entry point every script uses is not a
     // capability (same reasoning as the tool filters above).

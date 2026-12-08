@@ -62,10 +62,20 @@
   `estimate_legacy_message_tokens`）识别图像占位符并按 Pi 口径计费 1200 token。
   补 3 条测试锁定图像占位符计费与普通文本不受影响。
 
+**修复：fixture（mock 模拟）改为显式 opt-in，绝不静默进入**
+
+- `--provider` 不再默认 `fixture`：裸敲 `nini` / `nini -p "..."` 时，provider
+  从 `NINI_PROVIDER` / `--provider` / `settings.json` 的 `default_model` 解析；
+  **解析不到就明确报错**并给出配置指引（退出码非 0），不再静默跑模拟。
+- fixture 只能**点名要**才生效：`--provider fixture` 或 `NINI_PROVIDER=fixture`。
+  `nini demo`（无需 API key 的演示）在未指定 provider 时仍默认走 fixture 脚本。
+- 真实 provider 构建失败时不再用空脚本 fixture 兜底「让 TUI 照常启动」，而是直接
+  报错并带原始失败原因；TUI、`-p`、ACP、`nini workflow` 四个入口同一规则。
+
 **质量门**
 
-- 2545 tests, all green。本版新增用例 32 条：子代理 13、注册过滤 4、错误文本 3、
-  循环接线 1、`/resume` 11。
+- 2574 tests, all green。本版新增用例 35 条：子代理 13、注册过滤 4、错误文本 3、
+  循环接线 1、`/resume` 11、fixture opt-in 3。
 - 变异验证（各自会红）：去掉失败接线 / 并发上限 4→8 / 子工具集回退父全集 /
   去掉实时模型覆盖。
 - 版本号三处对齐（`Cargo.toml` / `nini --version` / 本文件首段）；`~/.local/bin/nini`

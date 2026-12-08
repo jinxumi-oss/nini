@@ -90,9 +90,13 @@ fn cli_help() {
 // =====================================================================
 // Test 3: nini (no args) without TTY shows fallback help, exit 2
 // =====================================================================
+// v1.3: a bare `nini` with no provider configured now **refuses** (provider
+// guidance) before the TUI can start, so the no-TTY fallback is exercised
+// with an explicit opt-in fixture — the test is about the TTY check, not
+// about provider resolution.
 #[test]
 fn cli_no_tty_fallback() {
-    let (_out, err, code) = run_nini(&[], b"");
+    let (_out, err, code) = run_nini(&["--provider", "fixture"], b"");
     assert_eq!(code, 2, "should exit 2 (usage) when no TTY");
     assert!(
         err.contains("no TTY detected") || err.contains("interactive TUI unavailable"),
@@ -103,9 +107,12 @@ fn cli_no_tty_fallback() {
 // =====================================================================
 // Test 4: nini -p "hello" runs agent in print mode, outputs text
 // =====================================================================
+// v1.3: `-p` without an explicit provider no longer silently mocks — it
+// resolves from settings and refuses if unconfigured. The fixture echo this
+// test asserts is now requested explicitly (opt-in).
 #[test]
 fn cli_print_mode_hello() {
-    let (out, _err, code) = run_nini(&["-p", "hello"], b"");
+    let (out, _err, code) = run_nini(&["--provider", "fixture", "-p", "hello"], b"");
     assert_eq!(code, 0, "nini -p should exit 0");
     assert!(
         out.contains("hello"),
@@ -116,9 +123,18 @@ fn cli_print_mode_hello() {
 // =====================================================================
 // Test 5: nini -p with multi-word user input
 // =====================================================================
+// v1.3: explicit opt-in fixture, same as Test 4.
 #[test]
 fn cli_print_mode_multiword() {
-    let (out, _err, code) = run_nini(&["-p", "use bash to print hello world"], b"");
+    let (out, _err, code) = run_nini(
+        &[
+            "--provider",
+            "fixture",
+            "-p",
+            "use bash to print hello world",
+        ],
+        b"",
+    );
     assert_eq!(code, 0);
     // Fixture strips the "use bash to print " prefix and runs the bash command,
     // then echoes the result. So we expect "hello world" somewhere in output.
@@ -157,9 +173,17 @@ fn cli_info_shows_skills() {
 // =====================================================================
 // Test 7: nini demo runs autonomous task
 // =====================================================================
+// v1.3: `nini demo` defaults to the fixture script **only when no provider is
+// configured** — an inherited NINI_PROVIDER would make it talk to a real
+// model and this fixture-asserting test would prove nothing. Remove the
+// ambient provider env so the demo's own fixture default is what runs.
 #[test]
 fn cli_demo_runs_autonomously() {
-    let (out, err, code) = run_nini(&["demo"], b"");
+    let (out, err, code) = run_nini_with_env(
+        &["demo"],
+        b"",
+        &[("NINI_PROVIDER", None), ("NINI_MODEL", None)],
+    );
     assert_eq!(code, 0, "demo should exit 0; stderr: {err}");
     assert!(
         err.contains("[demo]") || out.contains("[demo]"),

@@ -40,11 +40,20 @@ pub(crate) async fn run_workflow(
 
     // 共享 provider = 主力模型（与 TUI 启动同一条解析规则：
     // 显式旗标优先，其次 settings.default_model。workflow 子命令不带
-    // --provider/--model，传 "fixture"+DEFAULT_MODEL 触发 settings 回落）。
+    // --provider/--model，传空串即「未指定」，回落 settings；解析不到
+    // 则报错退出，绝不静默 mock（fixture 是显式 opt-in，不是缺配置的
+    // 兜底）。
     let mut cfg = crate::app::AppConfig::for_tool_selection();
     let settings = nini_core::settings::load_settings(&cwd);
     let (provider_name, model_name) =
-        crate::app::resolve_startup_backend("fixture", crate::DEFAULT_MODEL, &settings);
+        crate::app::resolve_startup_backend("", crate::DEFAULT_MODEL, &settings);
+    if provider_name.is_empty() {
+        eprintln!(
+            "[workflow] 错误：{}",
+            crate::app::unconfigured_provider_error()
+        );
+        std::process::exit(1);
+    }
     cfg.provider = provider_name;
     cfg.model = model_name;
 

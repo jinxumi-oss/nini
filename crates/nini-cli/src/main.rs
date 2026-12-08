@@ -91,7 +91,13 @@ struct Args {
     print: Option<String>,
 
     /// Provider name (`fixture | anthropic | openai | openai-responses | openai-compat | xfyun-maas | local-vision`).
-    #[arg(long, env = "NINI_PROVIDER", default_value = "fixture")]
+    ///
+    /// `fixture`（脚本模拟的 mock）是**显式 opt-in**：只有用户点名要它
+    /// （`--provider fixture` 或 `NINI_PROVIDER=fixture`）才生效。留空时
+    /// nini 从 settings 文件（`~/.nini/agent/settings.json` 的
+    /// `default_model` 或 `provider`）解析真实 provider；解析不到就**明确
+    /// 报错**并给出配置指引，绝不静默跑 mock。
+    #[arg(long, env = "NINI_PROVIDER", default_value = "")]
     provider: String,
 
     /// Model identifier.
@@ -404,11 +410,14 @@ fn validate_tool_execution(raw: &str) -> Result<String, String> {
 
 /// The provider and the model the ACP surface talks to.
 ///
-/// The CLI's defaults are placeholders: `--provider` defaults to
-/// `fixture` (a scripted echo) and `--model` to `MiniMax-M2.7-highspeed`
-/// (a model only the operator's gateway serves). An ACP session has to do
-/// real work, so a placeholder is treated as "the user did not choose" and
-/// the settings file decides.
+/// The CLI's `--provider` is **unset** when the user did not choose one —
+/// it is never a placeholder that silently runs a mock: `fixture` is
+/// opt-in, requested only by naming it. `--model` defaults to
+/// `MiniMax-M2.7-highspeed` (a model only the operator's gateway serves).
+/// An ACP session has to do real work, so an unset provider is resolved
+/// from the settings file, and one that resolves to nothing refuses to
+/// start (see `app::resolve_startup_backend` and the unconfigured error it
+/// feeds).
 ///
 /// The rule itself lives in `app::resolve_startup_backend` — shared with the
 /// TUI startup, so one rule, one place, and the ACP path cannot drift from
@@ -683,9 +692,14 @@ async fn main() -> Result<()> {
         Some(Cmd::Acp) => {
             // The ACP surface talks to a real model, so the provider and the
             // model are resolved the way the TUI resolves them: the command
-            // line first, then the settings file, and only then the
-            // placeholder defaults (`fixture` cannot do real work).
+            // line first, then the settings file. `fixture` is opt-in — an
+            // unresolved provider (nothing on the command line, nothing in
+            // the settings) must not reach the ACP session as a silent
+            // mock.
             let (acp_provider, acp_model) = acp_backend(&provider, &model);
+            if acp_provider.is_empty() {
+                return Err(app::unconfigured_provider_error());
+            }
             acp::run_acp(&acp_provider, &acp_model, cli_cfg).await
         }
         Some(Cmd::Workflow {
