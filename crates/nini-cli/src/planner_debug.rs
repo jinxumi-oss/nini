@@ -7,7 +7,9 @@ mod planner_debug {
     use nini_core::settings::load_user_models_json;
     use nini_core::tool::{Tool, ToolRegistry};
     use nini_core::workflow::{build_role_agent, run_role};
-    use nini_tools::{BashTool, EditTool, FindTool, GrepTool, LsTool, ReadTool, VisionTool, WriteTool};
+    use nini_tools::{
+        BashTool, EditTool, FindTool, GrepTool, LsTool, ReadTool, VisionTool, WriteTool,
+    };
 
     #[tokio::test]
     async fn planner_stage_debug() {
@@ -52,7 +54,7 @@ mod planner_debug {
             reg,
             &std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
         )
-            .expect("planner agent 构建");
+        .expect("planner agent 构建");
 
         let requirement = "任务需求：当前目录有一张图片 report.png，是一份服务器状态报告。\
              请先调研图片中展示的事实，然后在当前目录创建文件 facts_out.txt，\

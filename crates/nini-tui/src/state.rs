@@ -1923,7 +1923,10 @@ impl std::fmt::Debug for WorkflowContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WorkflowContext")
             .field("provider", &self.provider.as_ref().map(|p| p.name()))
-            .field("role_providers", &self.role_providers.as_ref().map(|_| "configured"))
+            .field(
+                "role_providers",
+                &self.role_providers.as_ref().map(|_| "configured"),
+            )
             .finish_non_exhaustive()
     }
 }

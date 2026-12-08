@@ -64,7 +64,10 @@ const LABEL_CHARS: usize = 60;
 /// `/resume <n>` have to show the same order — a number that means a
 /// different session in the two places is worse than no number at all.
 pub fn session_paths() -> Vec<PathBuf> {
-    session_files().into_iter().map(|(path, _mt, _, _)| path).collect()
+    session_files()
+        .into_iter()
+        .map(|(path, _mt, _, _)| path)
+        .collect()
 }
 
 /// The directory the **currently running** project's sessions live in.
@@ -183,7 +186,10 @@ fn session_files() -> Vec<(PathBuf, SystemTime, String, String)> {
                 }
             }
         }
-        by_index.into_iter().flatten().collect::<Vec<(SystemTime, String, String)>>()
+        by_index
+            .into_iter()
+            .flatten()
+            .collect::<Vec<(SystemTime, String, String)>>()
     });
     let results = scoped;
 
@@ -195,15 +201,11 @@ fn session_files() -> Vec<(PathBuf, SystemTime, String, String)> {
         .collect();
 
     let project = project_session_dir();
-    
+
     // Step 3: Sort
     entries_with_mtime.sort_by(|(_, a_mt, a_parent, _), (_, b_mt, b_parent, _)| {
-        let a_here = project
-            .as_deref()
-            .is_some_and(|dir| a_parent == dir);
-        let b_here = project
-            .as_deref()
-            .is_some_and(|dir| b_parent == dir);
+        let a_here = project.as_deref().is_some_and(|dir| a_parent == dir);
+        let b_here = project.as_deref().is_some_and(|dir| b_parent == dir);
         match (a_here, b_here) {
             (true, false) => std::cmp::Ordering::Less,
             (false, true) => std::cmp::Ordering::Greater,
@@ -784,7 +786,10 @@ fn rows_for(files: &[(PathBuf, SystemTime, String, String)]) -> Vec<SessionRow> 
         .unwrap_or(1)
         .clamp(1, 8);
     if threads == 1 || files.len() < 64 {
-        return files.iter().map(|(p, mt, _, _)| row_for(p, *mt, "", "")).collect();
+        return files
+            .iter()
+            .map(|(p, mt, _, _)| row_for(p, *mt, "", ""))
+            .collect();
     }
     let chunk = files.len().div_ceil(threads);
     let mut chunks: Vec<Vec<SessionRow>> = Vec::new();

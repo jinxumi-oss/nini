@@ -24,15 +24,25 @@ mod workflow_e2e {
         BashTool, EditTool, FindTool, GrepTool, LsTool, ReadTool, VisionTool, WriteTool,
     };
 
-    fn build_role_providers(
-        user_models: &nini_core::settings::ModelsJson,
-    ) -> RoleProviders {
+    fn build_role_providers(user_models: &nini_core::settings::ModelsJson) -> RoleProviders {
         let mut rp = RoleProviders {
             scout: None,
-            planner: Arc::new(nini_ai::fixture::FixtureProvider::text("placeholder", "unused")),
-            gate: Arc::new(nini_ai::fixture::FixtureProvider::text("placeholder", "unused")),
-            worker: Arc::new(nini_ai::fixture::FixtureProvider::text("placeholder", "unused")),
-            verifier: Arc::new(nini_ai::fixture::FixtureProvider::text("placeholder", "unused")),
+            planner: Arc::new(nini_ai::fixture::FixtureProvider::text(
+                "placeholder",
+                "unused",
+            )),
+            gate: Arc::new(nini_ai::fixture::FixtureProvider::text(
+                "placeholder",
+                "unused",
+            )),
+            worker: Arc::new(nini_ai::fixture::FixtureProvider::text(
+                "placeholder",
+                "unused",
+            )),
+            verifier: Arc::new(nini_ai::fixture::FixtureProvider::text(
+                "placeholder",
+                "unused",
+            )),
         };
         for cfg in all_configs() {
             let p = crate::provider_factory::build_provider(
@@ -42,7 +52,13 @@ mod workflow_e2e {
                 None,
                 Some(user_models),
             )
-            .unwrap_or_else(|e| panic!("岗位 {} provider {} 构造失败: {e}", cfg.role.as_str(), cfg.provider));
+            .unwrap_or_else(|e| {
+                panic!(
+                    "岗位 {} provider {} 构造失败: {e}",
+                    cfg.role.as_str(),
+                    cfg.provider
+                )
+            });
             match cfg.role {
                 RoleKind::Scout => rp.scout = Some(p),
                 RoleKind::Planner => rp.planner = p,
@@ -91,7 +107,10 @@ mod workflow_e2e {
             }
         }
         if !missing.is_empty() {
-            eprintln!("[workflow_e2e] 本地服务未就绪，跳过 E2E：{}", missing.join("、"));
+            eprintln!(
+                "[workflow_e2e] 本地服务未就绪，跳过 E2E：{}",
+                missing.join("、")
+            );
             return;
         }
 
@@ -131,7 +150,13 @@ mod workflow_e2e {
         .expect("流水线 10 分钟超时");
 
         let dir = work.join("e2e-1");
-        for name in ["requirement.md", "facts.md", "plan.md", "changes.md", "verify.md"] {
+        for name in [
+            "requirement.md",
+            "facts.md",
+            "plan.md",
+            "changes.md",
+            "verify.md",
+        ] {
             assert!(
                 dir.join(name).exists(),
                 "缺少岗位产物 {name}；流水线结果: {result:?}"
@@ -149,8 +174,8 @@ mod workflow_e2e {
                 .expect("交付文件 facts_out.txt 应存在");
             assert!(!out.trim().is_empty(), "交付文件不应为空");
         } else {
-            let out = std::fs::read_to_string(work.join("out.txt"))
-                .expect("交付文件 out.txt 应存在");
+            let out =
+                std::fs::read_to_string(work.join("out.txt")).expect("交付文件 out.txt 应存在");
             assert!(out.contains("DONE"), "交付文件内容应为 DONE，实际: {out}");
         }
         eprintln!("E2E 全流水线通过：产物齐全，交付文件内容正确");

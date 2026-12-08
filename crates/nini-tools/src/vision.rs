@@ -125,9 +125,8 @@ impl Tool for VisionTool {
 
     async fn execute(&self, args: Value, ctx: ToolContext) -> Result<ToolOutput, ToolError> {
         let started = Instant::now();
-        let parsed: VisionArgs = serde_json::from_value(args).map_err(|e| {
-            ToolError::InvalidArgs(format!("vision 参数解析失败: {e}"))
-        })?;
+        let parsed: VisionArgs = serde_json::from_value(args)
+            .map_err(|e| ToolError::InvalidArgs(format!("vision 参数解析失败: {e}")))?;
 
         let path = Path::new(&parsed.path);
         let full = if path.is_absolute() {
@@ -141,9 +140,9 @@ impl Tool for VisionTool {
                 parsed.path
             )));
         };
-        let bytes = fs::read(&full).await.map_err(|e| {
-            ToolError::Io(format!("读取图片失败 {}: {e}", full.display()))
-        })?;
+        let bytes = fs::read(&full)
+            .await
+            .map_err(|e| ToolError::Io(format!("读取图片失败 {}: {e}", full.display())))?;
         if bytes.is_empty() {
             return Err(ToolError::Io(format!("图片文件为空: {}", full.display())));
         }
@@ -182,15 +181,12 @@ impl Tool for VisionTool {
         if let Some(key) = &self.api_key {
             req = req.bearer_auth(key);
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| {
-                ToolError::Internal(format!(
-                    "视觉服务请求失败（{}）：{e}（确认视觉服务已启动）",
-                    self.base_url
-                ))
-            })?;
+        let resp = req.send().await.map_err(|e| {
+            ToolError::Internal(format!(
+                "视觉服务请求失败（{}）：{e}（确认视觉服务已启动）",
+                self.base_url
+            ))
+        })?;
         if !resp.status().is_success() {
             let status = resp.status();
             let body_text = resp.text().await.unwrap_or_default();
@@ -228,8 +224,7 @@ impl Tool for VisionTool {
 
 /// 标准 base64 编码（无依赖实现，避免为一个工具引入新 crate）。
 fn base64_encode(data: &[u8]) -> String {
-    const TABLE: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
     for chunk in data.chunks(3) {
         let b0 = chunk[0] as u32;
@@ -269,8 +264,14 @@ mod tests {
     #[test]
     fn mime_type_recognizes_images() {
         assert_eq!(VisionTool::mime_type(Path::new("a.PNG")), Some("image/png"));
-        assert_eq!(VisionTool::mime_type(Path::new("a.jpg")), Some("image/jpeg"));
-        assert_eq!(VisionTool::mime_type(Path::new("a.webp")), Some("image/webp"));
+        assert_eq!(
+            VisionTool::mime_type(Path::new("a.jpg")),
+            Some("image/jpeg")
+        );
+        assert_eq!(
+            VisionTool::mime_type(Path::new("a.webp")),
+            Some("image/webp")
+        );
         assert_eq!(VisionTool::mime_type(Path::new("a.txt")), None);
         assert_eq!(VisionTool::mime_type(Path::new("a")), None);
     }
@@ -315,7 +316,10 @@ mod tests {
             .expect("vision 工具执行成功");
         assert!(!out.is_error, "工具不应报错");
         assert!(!out.content.trim().is_empty(), "应返回视觉描述");
-        eprintln!("视觉服务返回: {}", out.content.chars().take(120).collect::<String>());
+        eprintln!(
+            "视觉服务返回: {}",
+            out.content.chars().take(120).collect::<String>()
+        );
     }
 }
 
@@ -327,7 +331,10 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
     for (i, &c) in alpha.iter().enumerate() {
         inv[c as usize] = i as i8;
     }
-    let bytes: Vec<u8> = s.bytes().filter(|b| *b != b'=' && inv[*b as usize] >= 0).collect();
+    let bytes: Vec<u8> = s
+        .bytes()
+        .filter(|b| *b != b'=' && inv[*b as usize] >= 0)
+        .collect();
     let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
     for chunk in bytes.chunks(4) {
         let v: u32 = chunk

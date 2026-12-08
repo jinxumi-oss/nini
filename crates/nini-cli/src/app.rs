@@ -1186,7 +1186,9 @@ pub(crate) fn build_role_providers(
             Err(e) => {
                 eprintln!(
                     "nini: 岗位 {} 的 provider（{}）构造失败（{}），回落到共享 provider",
-                    cfg.role.as_str(), cfg.provider, e
+                    cfg.role.as_str(),
+                    cfg.provider,
+                    e
                 );
             }
         }
