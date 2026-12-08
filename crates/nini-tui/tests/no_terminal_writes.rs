@@ -137,10 +137,11 @@ const STDERR_WHITELIST: &[(&str, usize, &str)] = &[
     ),
     (
         "crates/nini-cli/src/workflow_cmd.rs",
-        4,
+        5,
         "`nini workflow` is a one-shot command: error paths and the \
          `Failed` result are diagnostics, printed on a path where the TUI \
-         is never started",
+         is never started. +1 v1.3: the shared provider's unconfigured \
+         error — the workflow refuses to run rather than silently mock",
     ),
     // `crates/nini-core/src/project_trust.rs` used to be here: the trust
     // warning that produced the garbled screen was printed from
