@@ -626,7 +626,7 @@ fn whitespace_only_submit_is_silent() {
 }
 
 // ====================================================================
-// Test 20: Full demo pipeline — like `nini demo` but driven through the TUI state machine
+// Test 20: Full scripted pipeline — driven through the TUI state machine
 // ====================================================================
 #[tokio::test]
 async fn full_demo_pipeline_through_tui_state() {

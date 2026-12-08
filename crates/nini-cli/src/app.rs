@@ -107,7 +107,7 @@ pub(crate) struct AppConfig {
 impl AppConfig {
     /// The subset of the config that tool assembly actually reads.
     ///
-    /// v0.10 (fix): `nini -p` and `nini demo` need a config to pass to
+    /// v0.10 (fix): `nini -p` needs a config to pass to
     /// `build_run_tools`, but not the model/prompt fields. Naming the
     /// ignored ones here keeps the struct's growth from turning every
     /// call site into a place where a tool flag can be forgotten.
@@ -142,7 +142,7 @@ impl AppConfig {
     ///
     /// v0.15 (审查修正): this used to be written out **twice** — once in
     /// the TUI door (`build_tui_run_config`) and once in the
-    /// `demo`/`-p` door (`demo::assemble_run_config`) — and the very same
+    /// `-p` door (`print::assemble_run_config`) — and the very same
     /// round wrote in its own comments that copying the wiring is how
     /// "the TUI has it, `-p` does not" happens. Two copies of one rule
     /// are two facts waiting to disagree.
@@ -508,8 +508,8 @@ pub(crate) fn build_tui_run_config(
 /// Install logging.
 ///
 /// v0.10: called once from `main` before any entry point runs. It used to
-/// live inside `run_tui`, which meant `nini -p …` and `nini demo` — the
-/// entry points CI uses — initialised no subscriber at all, so `--verbose`
+/// live inside `run_tui`, which meant `nini -p …` — the
+/// entry point CI uses — initialised no subscriber at all, so `--verbose`
 /// produced nothing there. The same shape as the tool-policy gap: wired for
 /// one entry point, invisible for the others.
 pub(crate) fn init_logging(verbose: bool) {
@@ -598,13 +598,12 @@ async fn wait_signal(signal: Option<&nini_core::abort_signal::AbortSignal>) {
 /// provider 未配置时的统一报错——**可操作**，一次说清三种配法。
 ///
 /// 各入口（TUI、`-p`、ACP、workflow）共用同一条文案：用户在任何入口遇到
-/// 它，学到的都是同样三条出路。fixture（mock）不在其中——它是显式
-/// opt-in，不是「缺配置」的兜底。
+/// 它，学到的都是同样三条出路。fixture（mock）已从用户面完全删除，不在
+/// 其中。
 pub(crate) fn unconfigured_provider_error() -> anyhow::Error {
     anyhow::anyhow!(
-        "nini: 未配置 provider。请设置 NINI_PROVIDER 环境变量、传 --provider <name>，\
-        或在 ~/.nini/agent/settings.json 设 default_model（如 \"xfyun/spark-x2.6\"）。\
-        fixture 模拟模式需显式 --provider fixture。"
+        "nini: 未配置 provider。请设置 NINI_PROVIDER 环境变量、传 --provider <name>,\
+        或在 ~/.nini/agent/settings.json 设 default_model（如 \"xfyun/spark-x2.6\"）。"
     )
 }
 
@@ -617,10 +616,10 @@ pub(crate) fn unconfigured_provider_error() -> anyhow::Error {
 /// 显式 `--provider` / `--model`（或 `NINI_PROVIDER` / `NINI_MODEL`，clap 折进
 /// 同一对字段）永远优先。
 ///
-/// fixture（mock）是**显式 opt-in**：`cli_provider == "fixture"` 表示用户
-/// 点名要模拟，保留 fixture；`cli_provider` 为空串表示**未指定**，从
-/// settings 解析。解析后仍无 provider 时返回**空串**（unconfigured），由
-/// 调用方判空报错——绝不静默兜底成 fixture。
+/// `fixture` 不是合法 provider 名：它不再被特殊对待，显式传 `--provider fixture`
+/// 会原样保留，最终在 `build_provider` 落入 unknown-provider 分支（exit 2）。
+/// `cli_provider` 为空串表示**未指定**，从 settings 解析。解析后仍无 provider 时
+/// 返回**空串**（unconfigured），由调用方判空报错——绝不静默兜底成 fixture。
 pub(crate) fn resolve_startup_backend(
     cli_provider: &str,
     cli_model: &str,
@@ -644,7 +643,8 @@ pub(crate) fn resolve_startup_backend(
 
     let provider = if cli_provider.is_empty() {
         // 未指定：settings 决定。settings 也没有 → 空串（unconfigured），
-        // 这是给调用方的明确信号，不是「悄悄用 fixture」。
+        // 这是给调用方的明确信号，绝不返回 "fixture"（fixture 不再是合法
+        // provider 名，显式传它会原样保留并最终被拒）。
         if !settings_provider.is_empty() {
             settings_provider
         } else if let Some(provider) = settings.provider.as_deref().filter(|p| !p.is_empty()) {
@@ -653,8 +653,7 @@ pub(crate) fn resolve_startup_backend(
             String::new()
         }
     } else {
-        // 显式请求。`fixture` 是 opt-in：点名要模拟就是真的要模拟，
-        // 优先于 settings，而不是被当作「用户没选」而覆盖。
+        // 显式请求的真实 provider，保留。
         cli_provider.to_string()
     };
 
@@ -669,37 +668,27 @@ pub(crate) fn resolve_startup_backend(
     (provider, model)
 }
 
-/// Build the provider, or fall back to the scripted fixture — and say
-/// so.
+/// Build the provider. A provider that cannot be started is a **hard
+/// error** — the reason travels with it.
 ///
-/// The fallback exists so the TUI still starts (a user can still read
-/// the screen, still use `/help`). What it must not do is *pretend*:
-/// the error used to be discarded, and the status bar went on naming
-/// the provider the user asked for while the app was talking to a
-/// fixture with no scripted turns. The user's message went into the
-/// transcript and nothing came back — no reply, no error, no way to
-/// tell that the provider never started.
-///
-/// So the reason travels with the provider, and the TUI shows it.
-///
-/// v1.3: fixture 兜底是**显式 opt-in** —— 只有 `cfg.provider ==
-/// "fixture"`（用户点名要模拟）时才成立。真实 provider 构建失败直接
-/// 返回错误并带原始原因：拿空脚本 fixture 冒充「TUI 照常启动」，正是
-/// 本版要消灭的静默 mock。
+/// v1.3: the scripted-fixture fallback is gone. The old fallback
+/// papered a build failure over with an empty `ProgrammedProvider` so
+/// "the TUI still starts" — a screen that looked alive while the agent
+/// silently mocked. From v1.3 a build failure returns and the reason
+/// travels with it; there is no mock fallback, and `fixture` is not a
+/// legal provider name at all.
 pub(crate) fn build_provider_or_fallback(
     cfg: &AppConfig,
-    scripted_turns: Vec<Vec<nini_ai::fixture::FixtureTurn>>,
     user_models: &nini_core::settings::ModelsJson,
-) -> Result<(Arc<dyn Provider>, Option<String>)> {
+) -> Result<Arc<dyn Provider>> {
     match provider_factory::build_provider(
         &cfg.provider,
-        scripted_turns,
         &cfg.fallback_keys,
         &cfg.fallback_base_urls,
         cfg.api_key.as_deref(),
         Some(user_models),
     ) {
-        Ok(p) => Ok((p, None)),
+        Ok(p) => Ok(p),
         Err(e) => {
             // v0.13: a `models.json` that does not configure the
             // provider the user asked for is **not** papered over with a
@@ -723,23 +712,13 @@ pub(crate) fn build_provider_or_fallback(
                 }
                 return Err(e);
             }
-            // v1.3: fixture 兜底仅在**显式请求**（`cfg.provider ==
-            // "fixture"`）时成立；真实 provider 构建失败 → 直接报错，
-            // 原始原因随错误带出，绝不静默回落到空脚本 mock。
-            if cfg.provider == "fixture" {
-                let fallback = Arc::new(nini_ai::fixture::ProgrammedProvider::from_turns(
-                    std::env::var("NINI_TUI_FIXTURE_TURNS")
-                        .ok()
-                        .and_then(|raw| provider_factory::parse_scripted_turns(&raw))
-                        .unwrap_or_default(),
-                )) as Arc<dyn Provider>;
-                Ok((fallback, Some(e.to_string())))
-            } else {
-                Err(anyhow::anyhow!(
-                    "nini: 无法启动 provider `{}`：{e}",
-                    cfg.provider
-                ))
-            }
+            // v1.3: no fixture fallback. A real provider that fails to
+            // build returns the error, with the original reason, instead
+            // of an empty-script mock.
+            Err(anyhow::anyhow!(
+                "nini: 无法启动 provider `{}`：{e}",
+                cfg.provider
+            ))
         }
     }
 }
@@ -860,7 +839,8 @@ pub(crate) async fn run_tui(mut cfg: AppConfig) -> Result<()> {
     // 优先，否则取 `default_model` 的 provider/model 两半。
     //
     // v1.3: 解析不到 provider（命令行没给、settings 也没有）时**报错退出**，
-    // 绝不静默落入 fixture mock——fixture 是显式 opt-in，不是缺配置的兜底。
+    // 绝不静默落入 fixture mock——fixture 已从用户面彻底删除，不是缺配置
+    // 的兜底。
     let (resolved_provider, resolved_model) =
         resolve_startup_backend(&cfg.provider, &cfg.model, &settings);
     if resolved_provider.is_empty() {
@@ -874,31 +854,22 @@ pub(crate) async fn run_tui(mut cfg: AppConfig) -> Result<()> {
     // see `no_tty_fallback`.
     no_tty_fallback(&cfg.provider);
 
-    let scripted_turns = std::env::var("NINI_TUI_FIXTURE_TURNS")
-        .ok()
-        .and_then(|raw| provider_factory::parse_scripted_turns(&raw))
-        .unwrap_or_default();
-
-    // Provider — fall back to ProgrammedProvider on build error so the
-    // TUI still has *something* to talk to.
+    // Provider — a build failure is a hard error, never a silent mock.
     //
-    // The error used to be dropped (`unwrap_or_else(|_| …)`), and that
-    // made the TUI lie: the status bar said `(openai-compat)
-    // MiniMax-M3.1-Flash-Preview` while the app was talking to a
-    // fixture provider with no scripted turns. The user's message went
-    // into the transcript and **nothing came back** — no reply, no
-    // error, no way to tell that the provider never started. Measured
-    // end to end: `nini` without `OPENAI_API_KEY` is exactly that
-    // silence.
+    // The error used to be papered over with a scripted fixture so the
+    // TUI "still starts", and the status bar went on naming a backend
+    // the app was not talking to. The user's message went into the
+    // transcript and **nothing came back** — no reply, no error, no way
+    // to tell the provider never started. Measured end to end: `nini`
+    // without `OPENAI_API_KEY` was exactly that silence.
     //
-    // So the error is kept, and the TUI says so: a notice in the
-    // transcript, and a status bar that names the fallback.
+    // v1.3: the scripted-fixture fallback is gone. A build failure now
+    // returns and the reason travels with it; there is no mock.
     // v0.13: only the **user-level** `models.json` configures a
     // provider. The project-level file is a catalogue, not a
     // configuration.
     let user_models = nini_core::settings::load_user_models_json();
-    let (shared_provider, provider_error): (Arc<dyn Provider>, Option<String>) =
-        build_provider_or_fallback(&cfg, scripted_turns, &user_models)?;
+    let shared_provider: Arc<dyn Provider> = build_provider_or_fallback(&cfg, &user_models)?;
 
     let shared_tools = build_run_tools(&cfg, &cwd);
 
@@ -912,7 +883,7 @@ pub(crate) async fn run_tui(mut cfg: AppConfig) -> Result<()> {
     // driver below, not here: the model a child must run is the one the user
     // has selected *now* (`/model` may have moved since startup), and only
     // the per-run `AgentSink` knows it. The same door serves the TUI and `-p`
-    // (see `demo::run_print` / `acp::build_session`) — a capability that
+    // (see `print::run_print` / `acp::build_session`) — a capability that
     // exists in one entry and evaporates in another is the bug this file has
     // fixed twice before.
     let subagent_allowed = crate::subagent::allowed(&cfg);
@@ -1176,7 +1147,6 @@ pub(crate) async fn run_tui(mut cfg: AppConfig) -> Result<()> {
         agent_driver,
         &cfg,
         skills_in_prompt,
-        provider_error,
         workflow_provider,
         workflow_tools,
         role_providers,
@@ -1204,14 +1174,7 @@ pub(crate) fn build_role_providers(
         verifier: fallback.clone(),
     };
     for cfg in all_configs() {
-        match provider_factory::build_provider(
-            cfg.provider,
-            Vec::new(),
-            &[],
-            &[],
-            None,
-            Some(user_models),
-        ) {
+        match provider_factory::build_provider(&cfg.provider, &[], &[], None, Some(user_models)) {
             Ok(p) => match cfg.role {
                 RoleKind::Scout => rp.scout = Some(p),
                 RoleKind::Planner => rp.planner = p,
@@ -1258,7 +1221,6 @@ fn no_tty_fallback(provider: &str) {
     eprintln!();
     eprintln!("Usage:");
     eprintln!("  nini -p \"<task>\"              single-shot (no session)");
-    eprintln!("  nini demo [task]             scripted autonomous demo");
     eprintln!("  nini info                    show loaded skills/settings");
     eprintln!();
     eprintln!("Provider: {provider} (override with NINI_PROVIDER env or --provider)");
@@ -1275,10 +1237,6 @@ async fn run_tui_bootstrap(
     // Passed in rather than recomputed so the status bar cannot drift
     // from the prompt (see the comment at the use site).
     skills_in_prompt: usize,
-    // Why the real provider could not be started, if it could not.
-    // The TUI has to say it out loud: a silent fallback is a user who
-    // waits for an answer that will never come.
-    provider_error: Option<String>,
     // v0.16: the provider and tools the workflow engine needs. Injected
     // into WorkflowContext so /workflow can spawn the multi-agent pipeline.
     workflow_provider: std::sync::Arc<dyn Provider>,
@@ -1319,20 +1277,6 @@ async fn run_tui_bootstrap(
             // backend is active.
             if !cfg.provider.is_empty() {
                 state.model_state.provider = Some(cfg.provider.clone());
-            }
-            // The provider could not be built: say so, in the
-            // transcript and in the status bar. The status bar is the
-            // part the user reads while waiting, so it must not claim
-            // a backend that is not there.
-            if let Some(error) = &provider_error {
-                state.provider_fallback_reason = Some(error.clone());
-                state.push_notice(format!(
-                    "provider '{}' could not be started: {error}. Falling back to the \
-                     scripted fixture provider — replies will not come from a model.",
-                    cfg.provider
-                ));
-                state.model_state.provider = Some("fixture (fallback)".to_string());
-                state.model_state.model = "no model".to_string();
             }
             // Seed initial thinking level from settings.
             // Reads the field `/thinking` actually writes. This read
@@ -1809,7 +1753,7 @@ mod trust_wiring_tests {
 
 #[cfg(test)]
 mod print_mode_tool_tests {
-    //! v0.10 (fix) — `nini -p` and `nini demo` called
+    //! v0.10 (fix) — `nini -p` called
     //! `tool_registry::build_tools()` directly.
     //!
     //! Two consequences, both invisible from the TUI:
@@ -2198,11 +2142,13 @@ mod provider_fallback_tests {
     /// v1.3: a real provider that cannot be built is now a **hard
     /// error**, not a silent fallback to a scripted fixture.
     ///
-    /// The old behaviour papered the failure over with an empty-script
-    /// `ProgrammedProvider` so "the TUI still starts" — which meant a
-    /// user who forgot their key got a screen that looked alive while the
-    /// agent silently mocked. From v1.3 the failure is returned and the
-    /// original reason travels with it.
+    /// v1.3: a real provider that cannot be built is a **hard error**
+    /// — the reason travels with it. The old behaviour papered the
+    /// failure over with an empty-script `ProgrammedProvider` so "the
+    /// TUI still starts" — which meant a user who forgot their key got
+    /// a screen that looked alive while the agent silently mocked. From
+    /// v1.3 the failure is returned and the original reason travels with
+    /// it.
     #[test]
     fn a_provider_that_cannot_be_started_is_reported() {
         // The user's own `models.json` must not decide this test's
@@ -2212,7 +2158,7 @@ mod provider_fallback_tests {
         let mut cfg = cfg_with("openai-compat");
         // An empty key never resolves: the provider cannot be built.
         cfg.api_key = Some(String::new());
-        let err = match build_provider_or_fallback(&cfg, Vec::new(), &user_models) {
+        let err = match build_provider_or_fallback(&cfg, &user_models) {
             Ok(_) => panic!(
                 "a real provider that cannot be built must error, not fall back to a fixture"
             ),
@@ -2226,25 +2172,6 @@ mod provider_fallback_tests {
         assert!(
             msg.contains("openai-compat"),
             "the error must name the provider that failed: {msg}"
-        );
-    }
-
-    /// The other half: a provider that *can* be started reports no
-    /// error, so the TUI does not cry wolf.
-    ///
-    /// v1.3: this is the **opt-in fixture** path — `cfg.provider ==
-    /// "fixture"` is the only case allowed to build a scripted mock, and
-    /// it builds cleanly, so there is no fallback notice.
-    #[test]
-    fn a_provider_that_starts_reports_no_error() {
-        let _guard = nini_core::paths::agent_lock();
-        let user_models = nini_core::settings::load_user_models_json();
-        let cfg = cfg_with("fixture");
-        let (_provider, error) = build_provider_or_fallback(&cfg, Vec::new(), &user_models)
-            .expect("a provider that starts is not an error");
-        assert!(
-            error.is_none(),
-            "a working provider must not produce a fallback notice: {error:?}"
         );
     }
 }
@@ -2559,10 +2486,11 @@ mod startup_backend_tests {
     //! ACP 路径用同一条规则解析它。此前该字段在 TUI 里只写不读（`/model`
     //! 切换会写回它），裸启动回退到内置占位默认。
     //!
-    //! v1.3（fixture 显式 opt-in）：fixture（mock）只能由用户**显式请求**
-    //! （`--provider fixture` / `NINI_PROVIDER=fixture`）生效；未指定且
-    //! settings 无 provider 时返回**空串**（unconfigured），由调用方报错，
-    //! 绝不静默 mock。
+    //! v1.3（fixture 彻底删除）：`fixture`（mock）已从用户面完全删除——
+    //! 不是「显式 opt-in」，而是非法名。解析层**不**把它当「未指定」吞掉，
+    //! 而是原样保留，让它流到 `build_provider` 落入 unknown-provider 分支
+    //! （exit 2）。未指定且 settings 无 provider 时返回**空串**（unconfigured），
+    //! 由调用方报错，绝不静默 mock。
     //!
     //! 本模块锁规则本身：显式参数优先，未指定回落 `default_model` 两半，
     //! 解析不到 → unconfigured。
@@ -2641,11 +2569,13 @@ mod startup_backend_tests {
     }
 
     #[test]
-    fn explicit_fixture_is_opt_in_and_beats_settings() {
-        // 显式 --provider fixture：mock 是用户点名要的，settings 不得覆盖。
+    fn explicit_fixture_name_is_passed_through_not_swallowed() {
+        // fixture 已彻底删除：`--provider fixture` 是非法 provider 名。解析层
+        // **不**把它当「未指定」吞掉（那样会静默换成 settings 的 provider），
+        // 而是原样返回，让它流到 `build_provider` 被 unknown-provider 拒绝。
         let s = settings_with(Some("xfyun/spark-x2.6"));
         let (p, m) = resolve_startup_backend("fixture", DEFAULT_MODEL, &s);
-        assert_eq!(p, "fixture");
+        assert_eq!(p, "fixture", "fixture 不得被解析层吞掉换成别的 provider");
         assert_eq!(m, "spark-x2.6");
     }
 

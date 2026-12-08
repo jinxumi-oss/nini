@@ -1,15 +1,16 @@
-//! v0.8.2: Demo + print (single-shot) execution paths.
+//! v0.8.2: the single-shot print (`-p`) execution path.
 //!
-//! Extracted from `main.rs`. Two public functions:
-//!   * `run_demo()`  — scripted autonomous run (no API key needed)
+//! Extracted from `main.rs`. The one public function:
 //!   * `run_print()` — single-shot `-p "task"` invocation
 //!
-//! Plus 4 fixture builders + 2 helpers used only by the demo paths.
+//! (The former `run_demo()` — a scripted autonomous run on the fixture
+//! provider — was deleted in v1.3: the fixture/mock mode is gone from the
+//! user surface entirely. `nini_ai::fixture` survives only as a test
+//! double, not as a user-reachable provider.)
 
 use anyhow::Result;
 use futures_util::StreamExt;
 
-use nini_ai::fixture::FixtureTurn;
 use nini_core::settings::load_settings;
 use nini_core::skills::{format_skills_for_prompt, load_skills};
 use nini_core::{Agent, AgentEvent, RunConfig};
@@ -18,7 +19,7 @@ use crate::{prompt_setup, provider_factory};
 
 /// The `RunConfig` of a single-shot entry point.
 ///
-/// v0.14 (round 3): the two entries (`nini demo` and `nini -p`) used to
+/// v0.14 (round 3): the single-shot entry (`nini -p`) used to
 /// **inline** the same `RunConfig` literal, and nothing in the repository
 /// tested either of them. A mutation that hard-wrote
 /// `max_parallel_tools: 0` — dropping the command line's `--max-parallel-
@@ -26,7 +27,7 @@ use crate::{prompt_setup, provider_factory};
 /// the repository green, because the CLI's own wiring tests only walked
 /// the TUI's assembly (`app::build_tui_run_config`).
 ///
-/// The assembly now lives in one function with two named doors, and each
+/// The assembly now lives in one function with a named door, and the
 /// door has a test that can actually fail.
 ///
 /// The precedence is the same as everywhere else: the command line beats
@@ -70,7 +71,7 @@ fn assemble_run_config(
         tool_execution: tool_cfg.resolved_tool_execution(settings),
         // v1.0.3: the retry policy the settings file declares. Same wiring
         // as the TUI door (`app::build_tui_run_config`): a limit that holds
-        // in the TUI and evaporates in `nini demo` / `nini -p` is not a
+        // in the TUI and evaporates in `nini -p` is not a
         // limit. Pi reads it from the same place
         // (`settings-manager.ts:882-886`).
         retry: nini_core::agent::RetrySettings {
@@ -91,19 +92,6 @@ fn assemble_run_config(
     }
 }
 
-/// The `RunConfig` of the `nini demo` entry.
-///
-/// A named door, so a test can knock on **this** one and not only on the
-/// TUI's.
-pub(crate) fn demo_run_config(
-    tool_cfg: &crate::app::AppConfig,
-    settings: &nini_core::settings::Settings,
-    model: &str,
-    system: String,
-) -> RunConfig {
-    assemble_run_config(tool_cfg, settings, model, system)
-}
-
 /// The `RunConfig` of the `nini -p` entry.
 ///
 /// `nini -p "..."` is the entry every CI job and every script uses, so a
@@ -115,122 +103,6 @@ pub(crate) fn print_run_config(
     system: String,
 ) -> RunConfig {
     assemble_run_config(tool_cfg, settings, model, system)
-}
-
-/// Scripted autonomous demo run (no API key needed).
-///
-/// `task` is parsed loosely: "TODO" substring triggers
-/// `demo_fix_todos_turns()` fixture, anything else triggers
-/// `demo_simple_turns()`. Output is streamed to stderr with
-/// `[demo] -> tool call`, `[demo] <- tool result`, etc.
-pub(crate) async fn run_demo(
-    task: &str,
-    provider: &str,
-    model: &str,
-    fallback_keys: &[String],
-    fallback_base_urls: &[String],
-    api_key: Option<&str>,
-    tool_cfg: &crate::app::AppConfig,
-) -> Result<()> {
-    // demo 是「无需 API key 的演示」：provider 未指定时用 "fixture"
-    // （脚本模拟）——这是 demo 入口自己的显式默认，不是全局兜底；用户
-    // 显式给了 provider（含 NINI_PROVIDER 环境变量）就尊重用户值。
-    let provider = if provider.is_empty() {
-        "fixture"
-    } else {
-        provider
-    };
-    eprintln!("[demo] task: {task}");
-    eprintln!("[demo] provider: {provider} | model: {model}");
-    eprintln!();
-    let cwd = std::env::current_dir()?;
-    let settings = load_settings(&cwd);
-    let skills = load_skills(&cwd);
-    let skills_prompt = format_skills_for_prompt(&skills.skills);
-    let task_lower = task.to_lowercase();
-    let turns = if task_lower.contains("todo") {
-        demo_fix_todos_turns(&cwd)
-    } else {
-        demo_simple_turns(task)
-    };
-    // v0.13: only the **user-level** `models.json` configures a
-    // provider. The project-level file is a catalogue, not a
-    // configuration.
-    let user_models = nini_core::settings::load_user_models_json();
-    let provider_impl = provider_factory::build_provider(
-        provider,
-        turns,
-        fallback_keys,
-        fallback_base_urls,
-        api_key,
-        Some(&user_models),
-    )?;
-    // v0.10 (fix): the same assembly the TUI uses. This called
-    // `build_tools()` directly, which meant `nini -p "..."` — the entry
-    // point every CI job and script uses — silently ignored
-    // `--tools`/`--exclude-tools`/`--no-tools` *and* the project trust
-    // decision. A restriction that holds in the TUI and evaporates in
-    // `-p` is not a restriction.
-    let tools = crate::app::build_run_tools(tool_cfg, &cwd);
-    let (context_files, _diag, cerr) =
-        crate::app::load_context_files_for_run(&cwd, tool_cfg.trusted, tool_cfg);
-    for err in &cerr {
-        eprintln!("[nini] context file: {err}");
-    }
-    let system = prompt_setup::settings_to_system_prompt(
-        &settings,
-        &cwd,
-        &tools,
-        &skills_prompt,
-        &context_files,
-    );
-    let config = demo_run_config(tool_cfg, &settings, model, system);
-    let mut agent = Agent::new(provider_impl, tools, config);
-    let mut stream = std::pin::pin!(agent.run(nini_core::AgentMessage::user(task)));
-    let mut stdout_text = String::new();
-    let mut tool_count = 0;
-    let mut any_error = false;
-    while let Some(ev) = stream.next().await {
-        match ev {
-            Ok(AgentEvent::TextDelta { text }) => stdout_text.push_str(&text),
-            Ok(AgentEvent::ToolCallStart { name, .. }) => {
-                eprintln!("[demo] -> tool call: {name}");
-            }
-            Ok(AgentEvent::ToolResult { output, .. }) => {
-                tool_count += 1;
-                let preview = output
-                    .content
-                    .lines()
-                    .take(3)
-                    .collect::<Vec<_>>()
-                    .join(" | ");
-                eprintln!(
-                    "[demo] <- tool result ({} bytes): {preview}",
-                    output.content.len()
-                );
-            }
-            Ok(AgentEvent::TurnEnd { .. }) => {
-                eprintln!("[demo] -- turn end");
-            }
-            Ok(AgentEvent::Error { message }) => {
-                eprintln!("[demo] !! error: {message}");
-                any_error = true;
-            }
-            Err(e) => {
-                eprintln!("[demo] !! agent error: {e}");
-                any_error = true;
-            }
-            _ => {}
-        }
-    }
-    eprintln!();
-    eprintln!("[demo] === summary ===");
-    eprintln!("[demo] tool calls executed: {tool_count}");
-    eprintln!("[demo] assistant text: {stdout_text}");
-    if any_error {
-        std::process::exit(1);
-    }
-    Ok(())
 }
 
 /// Single-shot invocation: `nini -p "task"`.
@@ -287,27 +159,19 @@ pub(crate) async fn run_print(
     let settings = load_settings(&cwd);
     // provider 未指定时从 settings 解析（与 TUI/ACP 共用
     // `resolve_startup_backend` 同一条规则）；解析后仍无 → 报错退出，
-    // 绝不静默 mock。显式 `--provider fixture` 时走 mock（opt-in）。
+    // 绝不静默 mock。`fixture` 已从用户面删除，不是合法 provider 名。
     let (provider, model) = crate::app::resolve_startup_backend(provider, model, &settings);
     if provider.is_empty() {
         return Err(crate::app::unconfigured_provider_error());
     }
     let skills = load_skills(&cwd);
     let skills_prompt = format_skills_for_prompt(&skills.skills);
-    let turns = vec![vec![
-        FixtureTurn::Text(user_input.to_string()),
-        FixtureTurn::Stop {
-            stop_reason: "end_turn".to_string(),
-            usage: nini_core::provider::Usage::default(),
-        },
-    ]];
     // v0.13: only the **user-level** `models.json` configures a
     // provider. The project-level file is a catalogue, not a
     // configuration.
     let user_models = nini_core::settings::load_user_models_json();
     let provider_impl = provider_factory::build_provider(
         &provider,
-        turns,
         fallback_keys,
         fallback_base_urls,
         api_key,
@@ -376,60 +240,6 @@ pub(crate) async fn run_print(
     Ok(())
 }
 
-/// Scripted fixture for the "fix TODOs" demo.
-///
-/// v0.10 (R2f): this doc used to promise "discovers the first source file
-/// containing TODO, then scripts a multi-turn agent run: grep -> read ->
-/// edit -> verify". It does neither half. `find_first_file_with_todo` was
-/// called and its result dropped on the floor - `let _target = ...` - and
-/// the body has always been a single turn.
-///
-/// The doc is corrected rather than the program extended: a demo is a
-/// scripted fixture, and quietly making it four turns to satisfy a comment
-/// would be a bigger change than the comment deserved. What it does is now
-/// what it says.
-pub(crate) fn demo_fix_todos_turns(_cwd: &std::path::Path) -> Vec<Vec<FixtureTurn>> {
-    use nini_ai::fixture::FixtureTurn as F;
-    use nini_core::provider::Usage;
-    // Single-turn demo: the agent issues one grep and emits a final text.
-    // The CLI's exit code is 0 because we don't simulate a 50-iter
-    // runaway.
-    vec![
-        // Turn 1: model emits a grep tool call.
-        vec![
-            F::ToolCall {
-                name: "grep".to_string(),
-                args: serde_json::json!({"pattern": "TODO", "path": "."}),
-            },
-            F::Stop {
-                stop_reason: "tool_use".to_string(),
-                usage: Usage::default(),
-            },
-        ],
-        // Turn 2: model emits final text + ends the run.
-        vec![
-            F::Text("Found TODOs. Demo complete.".to_string()),
-            F::Stop {
-                stop_reason: "end_turn".to_string(),
-                usage: Usage::default(),
-            },
-        ],
-    ]
-}
-
-/// Trivial fixture for any non-TODO demo: emit a single text response.
-pub(crate) fn demo_simple_turns(task: &str) -> Vec<Vec<FixtureTurn>> {
-    use nini_ai::fixture::FixtureTurn as F;
-    use nini_core::provider::Usage;
-    vec![vec![
-        F::Text(format!("Demo response for: {task}")),
-        F::Stop {
-            stop_reason: "end_turn".into(),
-            usage: Usage::default(),
-        },
-    ]]
-}
-
 /// v0.7.1 — delegate to the chokepoint in nini-core::conversion.
 /// The TUI-side parallel helper `entry_legacy_message` was removed in
 /// the /resume (B26) cleanup; this CLI-side helper is kept for
@@ -472,9 +282,9 @@ mod tests {
 /// v0.14 (round 3): the two single-shot entries carry the tool-concurrency
 /// ceiling.
 ///
-/// The gap this closes: `nini demo` and `nini -p` do **not** go through
+/// The gap this closes: `nini -p` does **not** go through
 /// `app::build_tui_run_config`, so the CLI's wiring tests never touched
-/// them. Hard-writing `max_parallel_tools: 0` in `demo.rs` — dropping
+/// them. Hard-writing `max_parallel_tools: 0` in this entry — dropping
 /// `--max-parallel-tools` and `maxParallelTools` on the floor — left every
 /// test in the repository green.
 ///
@@ -501,52 +311,6 @@ mod entry_ceiling_tests {
         let mut cfg = crate::app::AppConfig::for_tool_selection();
         cfg.max_parallel_tools = ceiling;
         cfg
-    }
-
-    /// The `nini demo` entry must carry the ceiling.
-    #[test]
-    fn the_demo_entry_carries_the_tool_concurrency_ceiling() {
-        let quiet = Settings::default();
-
-        // The command line speaks.
-        let from_flag = cfg_from_argv(&["--max-parallel-tools", "3"]);
-        assert_eq!(
-            demo_run_config(&from_flag, &quiet, "test-model", String::new()).max_parallel_tools,
-            3,
-            "the demo entry dropped the command line's ceiling"
-        );
-
-        // The settings file speaks when the command line is silent.
-        let mut from_file = Settings::default();
-        from_file.max_parallel_tools = Some(4);
-        let silent = cfg_from_argv(&[]);
-        assert_eq!(
-            demo_run_config(&silent, &from_file, "test-model", String::new()).max_parallel_tools,
-            4,
-            "the demo entry dropped the settings file's ceiling"
-        );
-
-        // The command line beats the settings file.
-        assert_eq!(
-            demo_run_config(&from_flag, &from_file, "test-model", String::new()).max_parallel_tools,
-            3,
-            "the settings file beat the command line in the demo entry"
-        );
-
-        // `0` means "no ceiling", not "a ceiling of zero".
-        let zero = cfg_from_argv(&["--max-parallel-tools", "0"]);
-        assert_eq!(
-            demo_run_config(&zero, &quiet, "test-model", String::new()).max_parallel_tools,
-            0,
-            "an explicit 0 in the demo entry was not applied"
-        );
-
-        // Nothing says anything → no ceiling (Pi 0.85.1's behaviour).
-        assert_eq!(
-            demo_run_config(&silent, &quiet, "test-model", String::new()).max_parallel_tools,
-            0,
-            "the demo entry invented a ceiling nobody asked for"
-        );
     }
 
     /// The `nini -p` entry must carry the ceiling.
@@ -594,51 +358,6 @@ mod entry_ceiling_tests {
         );
     }
 
-    /// The `nini demo` entry must carry the execution mode.
-    ///
-    /// The mode says how a turn's tool calls run: `parallel` (the
-    /// default) or `sequential`. A mode that reaches the TUI and dies
-    /// here is a mode that does not exist for half the binary.
-    #[test]
-    fn the_demo_entry_carries_the_tool_execution_mode() {
-        let quiet = Settings::default();
-
-        // The command line speaks.
-        let from_flag = cfg_from_argv(&["--tool-execution", "sequential"]);
-        assert_eq!(
-            demo_run_config(&from_flag, &quiet, "test-model", String::new()).tool_execution,
-            nini_core::tool::ToolExecutionMode::Sequential,
-            "the demo entry dropped the command line's execution mode"
-        );
-
-        // The settings file speaks when the command line is silent.
-        let mut from_file = Settings::default();
-        from_file.tool_execution = Some(nini_core::tool::ToolExecutionMode::Sequential);
-        let silent = cfg_from_argv(&[]);
-        assert_eq!(
-            demo_run_config(&silent, &from_file, "test-model", String::new()).tool_execution,
-            nini_core::tool::ToolExecutionMode::Sequential,
-            "the demo entry dropped the settings file's execution mode"
-        );
-
-        // The command line beats the settings file.
-        let from_other_flag = cfg_from_argv(&["--tool-execution", "parallel"]);
-        assert_eq!(
-            demo_run_config(&from_other_flag, &from_file, "test-model", String::new())
-                .tool_execution,
-            nini_core::tool::ToolExecutionMode::Parallel,
-            "the settings file beat the command line in the demo entry"
-        );
-
-        // Nothing says anything → `parallel`, the way a turn runs by
-        // itself.
-        assert_eq!(
-            demo_run_config(&silent, &quiet, "test-model", String::new()).tool_execution,
-            nini_core::tool::ToolExecutionMode::Parallel,
-            "the demo entry invented an execution mode nobody asked for"
-        );
-    }
-
     /// The `nini -p` entry must carry the execution mode.
     ///
     /// `nini -p "..."` is the entry every CI job and every script uses,
@@ -683,7 +402,7 @@ mod entry_ceiling_tests {
         let cfg = cfg_with_ceiling(Some(6));
         let settings = Settings::default();
         assert_eq!(
-            demo_run_config(&cfg, &settings, "test-model", String::new()).max_parallel_tools,
+            print_run_config(&cfg, &settings, "test-model", String::new()).max_parallel_tools,
             6
         );
         assert_eq!(
@@ -738,7 +457,7 @@ mod print_wrap_tests {
 /// resulting `RunConfig` must carry the declared ceiling.
 #[cfg(test)]
 mod max_tokens_tests {
-    use super::demo_run_config;
+    use super::print_run_config;
     use crate::app::p0_1_skills_tests_support::{env_guard, isolate_home};
     use std::io::Write;
     use std::path::Path;
@@ -778,7 +497,7 @@ mod max_tokens_tests {
 
         // The model's own ceiling wins, qualified or bare.
         for model in ["gw/big", "big"] {
-            let cfg = demo_run_config(&tool_cfg, &settings, model, String::new());
+            let cfg = print_run_config(&tool_cfg, &settings, model, String::new());
             assert_eq!(
                 cfg.max_tokens,
                 Some(32_768),
@@ -789,7 +508,7 @@ mod max_tokens_tests {
         // Another provider's model is not this one: it must not win.
         let mut tool_cfg = crate::app::AppConfig::for_tool_selection();
         tool_cfg.provider = "acme".into();
-        let cfg = demo_run_config(&tool_cfg, &settings, "other", String::new());
+        let cfg = print_run_config(&tool_cfg, &settings, "other", String::new());
         assert_eq!(
             cfg.max_tokens,
             Some(81_920),
@@ -800,7 +519,7 @@ mod max_tokens_tests {
         // 8192 — the plan's口径 is to keep that fallback, not drop it.
         let mut tool_cfg = crate::app::AppConfig::for_tool_selection();
         tool_cfg.provider = "gw".into();
-        let cfg = demo_run_config(&tool_cfg, &settings, "gw/undeclared", String::new());
+        let cfg = print_run_config(&tool_cfg, &settings, "gw/undeclared", String::new());
         assert_eq!(
             cfg.max_tokens,
             Some(8192),

@@ -37,7 +37,6 @@ mod workflow_e2e {
         for cfg in all_configs() {
             let p = crate::provider_factory::build_provider(
                 cfg.provider,
-                Vec::new(),
                 &[],
                 &[],
                 None,

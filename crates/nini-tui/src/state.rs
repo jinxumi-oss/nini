@@ -1170,10 +1170,11 @@ pub struct AppState {
     pub transcript_viewport: Arc<StdMutex<crate::scrollbar::Viewport>>,
     /// Why the real provider could not be started, if it could not.
     ///
-    /// The TUI falls back to the scripted fixture provider so that it
-    /// can start at all — but a silent fallback is a lie: the status
-    /// bar would name a backend that is not there, and the user's
-    /// message would go in and nothing would come back.
+    /// The scripted-fixture fallback that used to let the TUI start
+    /// anyway is gone (v1.3): a provider that cannot start is a hard
+    /// error. The reason is still carried so the status bar never
+    /// names a backend that is not there, and the user's message never
+    /// goes in with nothing coming back.
     ///
     /// The reason lives in the state (not in a one-off notice) because
     /// the state outlives the notice: the moment the user changes the
@@ -1905,12 +1906,10 @@ pub struct MouseClickRecord {
 
 /// `/workflow` 命令的执行上下文：一个 Provider 与一套工具。
 ///
-/// 在 TUI 启动时一次性注入，之后每个 `/workflow` 调用从这里取，
-/// 驱动 [`nini_core::workflow::WorkflowEngine`]。
-///
-/// `provider` 是 `Option`：TUI 可能在 provider 构建失败时回落到
-/// fixture provider（`provider_fallback_reason` 有记录）。此时
-/// `/workflow` 会明确报错，而不是拿一个假 provider 跑工作流。
+/// `provider` 是 `Option`：TUI 可能在 provider 构建失败时**没有**
+/// 可用 provider（v1.3 起不再回落 fixture；`provider_fallback_reason`
+/// 有记录）。此时 `/workflow` 会明确报错，而不是拿一个假 provider
+/// 跑工作流。
 #[derive(Clone, Default)]
 pub struct WorkflowContext {
     pub provider: Option<Arc<dyn nini_core::provider::Provider>>,
@@ -3458,15 +3457,14 @@ impl AppState {
         let model = model.into();
         self.model_state.model = model;
         // If the provider could not be started, the model name is a
-        // lie: the app is talking to the scripted fixture, and no model
-        // will answer. The status bar must not go back to looking
-        // normal just because the user picked a model — and the user
-        // has to be told again, because the first notice has long
+        // lie: no model will answer. The status bar must not go back to
+        // looking normal just because the user picked a model — and the
+        // user has to be told again, because the first notice has long
         // since scrolled away.
         if let Some(reason) = self.provider_fallback_reason.clone() {
             self.model_state.model = "no model".to_string();
             self.push_notice(format!(
-                "still on the scripted fixture provider ({reason}); no model \
+                "provider not started ({reason}); no model \
                  will answer until the provider is fixed"
             ));
         } else {
