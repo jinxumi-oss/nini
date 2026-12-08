@@ -1117,6 +1117,13 @@ pub fn serialize_session_entries(entries: &[SessionEntry]) -> String {
 
 #[cfg(test)]
 mod tests {
+    //! invariant: 24839f9c —— 分支摘要（`EntryType::BranchSummary`）按文本
+    //! 计入切点预算（对齐 Pi 的 `branchSummary` / `summary.length`，收口
+    //! v1.0.3 记录的已知偏差）。词法重叠看不出这条：保护它的断言是
+    //! `estimate_entries_counts_branch_summary_entries`，由该修复**改写**
+    //! 既有测试的取值（0 → 25）而来，提交没有新增 `#[test]`，且改动行
+    //! 的词元（branch / compaction / summary…）都是通用词。真正的证据是
+    //! docs/invariant-verification.md 里的注入-观察记录。
     use super::*;
     use crate::provider::Message;
     use crate::{AgentMessage, ContentBlock, Entry, EntryType, Role};
