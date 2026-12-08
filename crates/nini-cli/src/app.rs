@@ -869,6 +869,11 @@ pub(crate) async fn run_tui(mut cfg: AppConfig) -> Result<()> {
     cfg.provider = resolved_provider;
     cfg.model = resolved_model;
 
+    // v1.2: the no-TTY fallback goes **first**, before anything that can
+    // exit the process on its own (provider build, role-provider build) —
+    // see `no_tty_fallback`.
+    no_tty_fallback(&cfg.provider);
+
     let scripted_turns = std::env::var("NINI_TUI_FIXTURE_TURNS")
         .ok()
         .and_then(|raw| provider_factory::parse_scripted_turns(&raw))
@@ -1226,6 +1231,40 @@ pub(crate) fn build_role_providers(
     rp
 }
 
+/// The no-TTY fallback: print the usage and exit 2.
+///
+/// v1.2: this check must run **before** anything that can exit the
+/// process on its own. `build_role_providers` constructs the per-role
+/// providers from `~/.nini/agent/models.json`, and `build_provider`'s
+/// unknown-provider branch `exit(2)`s directly — on a machine whose
+/// `models.json` does not declare the role providers (a fresh CI
+/// runner, a new user), the TUI died with "unknown provider: xfyun"
+/// before ever reaching this fallback. The terminal is a property of the
+/// environment, so it is checked first: with no TTY, the no-TTY message
+/// is the honest answer whatever the provider configuration says.
+fn no_tty_fallback(provider: &str) {
+    if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+        return;
+    }
+    // v0.10.8 (D2): this banner used to hardcode **v0.4.0** — while the
+    // binary was actually 0.10.8. A self-report that contradicts the
+    // facts is a distortion (GOALS T4).
+    eprintln!(
+        "nini {} — Pi-compatible Rust coding agent",
+        env!("CARGO_PKG_VERSION")
+    );
+    eprintln!();
+    eprintln!("(no TTY detected — interactive TUI unavailable in this env)");
+    eprintln!();
+    eprintln!("Usage:");
+    eprintln!("  nini -p \"<task>\"              single-shot (no session)");
+    eprintln!("  nini demo [task]             scripted autonomous demo");
+    eprintln!("  nini info                    show loaded skills/settings");
+    eprintln!();
+    eprintln!("Provider: {provider} (override with NINI_PROVIDER env or --provider)");
+    std::process::exit(2);
+}
+
 /// Run the TUI itself with the given `AgentDriver`. This is the part
 /// that requires a real TTY; if there isn't one, we print the
 /// "no TTY detected" help and exit 2.
@@ -1250,27 +1289,11 @@ async fn run_tui_bootstrap(
 ) -> Result<()> {
     use nini_tui::run as run_tui_inner;
 
-    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
-        // v0.10.8 (D2): 这个横幅硬编码着 **v0.4.0**——而二进制实际是 0.10.8。
-        // 一次对外的自报与事实不符，就是一次失真（GOALS T4）。
-        eprintln!(
-            "nini {} — Pi-compatible Rust coding agent",
-            env!("CARGO_PKG_VERSION")
-        );
-        eprintln!();
-        eprintln!("(no TTY detected — interactive TUI unavailable in this env)");
-        eprintln!();
-        eprintln!("Usage:");
-        eprintln!("  nini -p \"<task>\"              single-shot (no session)");
-        eprintln!("  nini demo [task]             scripted autonomous demo");
-        eprintln!("  nini info                    show loaded skills/settings");
-        eprintln!();
-        eprintln!(
-            "Provider: {} (override with NINI_PROVIDER env or --provider)",
-            cfg.provider
-        );
-        std::process::exit(2);
-    }
+    // v1.2: the second line of defense — `run_tui` already checked the
+    // terminal before anything that could exit on its own (see
+    // `no_tty_fallback`); this one stays as the last gate before the TUI
+    // actually takes over the screen.
+    no_tty_fallback(&cfg.provider);
 
     // v0.8.8 (tool-identity): pass cfg.model as initial_model so the
     // status bar reflects the user's `--model` flag (was hardcoded

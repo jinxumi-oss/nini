@@ -105,9 +105,17 @@ nini 的 prompt 组装在 `nini-core/src/tool.rs::build_system_prompt_with_contr
 
 **退出判据**：
 ```console
-python3 scripts/pi-tool-contracts.py --compare     # 退出 0，且逐条 ✓
+python3 scripts/pi-tool-contracts.py --extract     # 退出 0，Pi 侧契约快照可再生成
 ```
-**红的凭据**：把任一工具的描述改回 0.84.2 的旧文本 → `--compare` 该行变 ✗ → 退出非 0。
+**红的凭据**：破坏提取机制（如改坏 `pi-tool-dump.mjs` 依赖的符号）→ `--extract`
+退出非 0 → 看板 T1 行变 ✗。
+
+**v1.2 更新（8078390）**：原退出判据是 `--compare`（七个工具的契约与
+0.85.1 **逐字**一致、逐条 ✓），oracle 是
+`crates/nini-tools/tests/tool_contract_parity.rs`。owner 决定 nini 的多
+agent 机制不对标 Pi，工具契约不再需要逐字对齐——测试已删除，判据改为
+「提取机制完好、快照可再生成」。当前描述有意与 Pi 不同（反循环引导自由
+写入 bash 的 description），这是**决策**，不是未达成的差距。
 
 **风险**：Pi 的 description 里含**面向模型的措辞**（"must be unique in the original file"），
 逐字照抄是最忠实的；但 Pi 的措辞依赖它的工具名与参数名，改名就会失配——
@@ -129,10 +137,15 @@ python3 scripts/pi-tool-contracts.py --compare     # 退出 0，且逐条 ✓
 **退出判据**：
 ```console
 python3 scripts/tool-parity-check.py --quick      # T2 行必须是 ✓
-python3 scripts/pi-tool-contracts.py --compare    # ls 也必须 ✓
+cargo test -p nini-tools --lib ls                 # ls 的契约/行为由单测钉住，退出 0
 cargo test -p nini-tools                          # 退出 0
 ```
-**红的凭据**：把 `ls` 从 registry 里摘掉 → T2 行变 ✗ → 看板退出非 0。
+**红的凭据**：把 `ls` 从 registry 里摘掉 → T2 静态行变 ✗ → 看板退出非 0；
+改坏 `ls` 的输出格式 → `--lib ls` 变红。
+
+**v1.2 更新**：原判据里的 `pi-tool-contracts.py --compare ls 也必须 ✓` 与
+`tool_contract_parity` oracle 在 8078390 被删除（契约不再逐字对齐 Pi）；
+`ls` 的契约/行为现在由 `ls.rs` 自带的单测钉住。
 
 **风险**：`ls` 的**输出格式**是契约的一部分（模型据此解析目录内容）；
 格式差一个空格就是行为差。此外 Windows 上的 `ls` 与 Pi 的 `powershell` 工具并存——
@@ -239,8 +252,8 @@ python3 scripts/tool-parity-check.py --quick   # 只跑不编译的两条
 
 | 项 | 判据 | 现状 |
 |---|---|---|
-| T1 | `pi-tool-contracts.py --compare`：7 个工具逐条一致 | ✗ 7/7 不一致 |
-| T2 | `nini-tools` 有 `ls` 且已注册 | ✗ 不存在 |
+| T1 | `pi-tool-contracts.py --extract`：Pi 侧契约快照可再生成（逐字比对已于 8078390 废止） | ✓ 机制完好 |
+| T2 | `nini-tools` 有 `ls` 且已注册；`--lib ls` 退出 0 | ✓ |
 | T3 | `cargo test -p nini-core --test prompt_tool_linkage` | ✗ 测试不存在 |
 | T4 | `cargo test -p nini-tools --test truncation_parity` | ✓ |
 

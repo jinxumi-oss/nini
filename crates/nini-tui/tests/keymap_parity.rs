@@ -55,15 +55,17 @@ const NEEDED: &[&str] = &[
 ];
 
 /// A scratch copy of everything the oracle reads.
+///
+/// v1.2: the directory used to be named with a timestamp
+/// (`pid-nanos`). Under load two calls can land in the same clock tick,
+/// and two tests then share **one** scratch: one test's cleanup deletes
+/// the tree the other test's oracle is about to read (or the two
+/// mutations overwrite each other), and the test fails with the oracle's
+/// missing-file error or another test's violation instead of the one it
+/// injected. `tempdir()` takes its name from the OS-level uniqueness
+/// algorithm, so each test gets a directory of its own.
 fn scratch(root: &Path) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "nini-keymap-oracle-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
+    let dir = tempfile::tempdir().expect("scratch tempdir").keep();
     for rel in NEEDED {
         let src = root.join(rel);
         let dst = dir.join(rel);
@@ -239,4 +241,29 @@ fn a_known_conflict_without_its_registration_makes_it_red() {
         "the oracle must name the conflict that lost its registration:\n{text}"
     );
     let _ = std::fs::remove_dir_all(&scratch);
+}
+
+/// v1.2: each mutation test gets a scratch directory of its own.
+///
+/// The regression this commit fixes: the scratch name used to be a
+/// `pid-nanos` timestamp, and under load two calls could land in the
+/// same clock tick — two tests then shared **one** scratch, and one
+/// test's cleanup deleted the tree the other test's oracle was about to
+/// read (or two mutations overwrote each other). The fix switches to
+/// `tempfile::tempdir()`, whose name comes from the OS-level uniqueness
+/// algorithm. This test is the assertion that locks the property: two
+/// consecutive `scratch()` calls must not collide.
+#[test]
+fn each_scratch_gets_its_own_directory() {
+    let root = repo_root();
+    let a = scratch(&root);
+    let b = scratch(&root);
+    assert_ne!(
+        a, b,
+        "two scratch copies must get distinct directories — a shared 
+         scratch lets one test's cleanup delete the tree another test's 
+         oracle reads"
+    );
+    let _ = std::fs::remove_dir_all(&a);
+    let _ = std::fs::remove_dir_all(&b);
 }

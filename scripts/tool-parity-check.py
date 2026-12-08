@@ -64,6 +64,31 @@ def ls_registered() -> tuple[bool, str]:
     return True, "ls 工具已实现、导出并注册"
 
 
+def pi_contracts_extract() -> tuple[bool, str]:
+    """T1 的判据：Pi 侧契约提取机制完好、快照可再生成。
+
+    v1.2：原判据是 `cargo test -p nini-tools --test tool_contract_parity`
+    （七个工具的契约与 0.85.1 逐字比对）。该测试在 8078390 被删除——
+    owner 决定 nini 的工具契约不再逐字对齐 Pi（多 agent 机制不对标
+    Pi，反循环引导自由写入描述）。T1 剩下的是提取机制本身与锁定的
+    Pi 侧快照，判据改为再生成一次快照：退出 0 即机制完好。
+    """
+    code, out = sh([sys.executable, "scripts/pi-tool-contracts.py", "--extract"])
+    if code == 0:
+        return True, "python3 scripts/pi-tool-contracts.py --extract 退出 0（Pi 侧契约快照可再生成）"
+    return False, f"python3 scripts/pi-tool-contracts.py --extract 失败：\n{out[-400:]}"
+
+
+def ls_unit_tests() -> tuple[bool, str]:
+    """T2 的契约判据：`ls` 的单测（tool_contract_parity 删除后的真实
+    oracle——ls 的描述、参数与输出格式由 ls.rs 的单测钉住）。"""
+    code, out = sh(["cargo", "test", "-p", "nini-tools", "--lib", "ls"])
+    if code == 0:
+        return True, "cargo test -p nini-tools --lib ls 退出 0"
+    tail = "\n".join(out.splitlines()[-8:])
+    return False, f"cargo test -p nini-tools --lib ls 失败：\n{tail[:400]}"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--json", action="store_true")
@@ -75,20 +100,24 @@ def main() -> int:
     def add(item: str, crit: str, ok: bool, detail: str) -> None:
         rows.append({"item": item, "criterion": crit, "ok": bool(ok), "detail": detail})
 
-    # T1 契约：七个工具的描述/参数/snippet/guidelines 与 0.85.1 逐条一致
+    # T1 契约：Pi 侧契约提取机制完好（快照可再生成）
+    #
+    # v1.2：原判据是 `cargo test -p nini-tools --test tool_contract_parity`
+    # （七个工具的契约与 0.85.1 逐字比对）。该测试在 8078390 被删除——
+    # owner 决定 nini 的工具契约不再逐字对齐 Pi。判据改为再生成快照。
     if args.quick:
-        add("T1", "cargo test -p nini-tools --test tool_contract_parity（跳过：--quick）",
-            False, "quick 模式不跑 cargo")
+        add("T1", "python3 scripts/pi-tool-contracts.py --extract（跳过：--quick）",
+            False, "quick 模式不跑")
     else:
-        ok, detail = cargo_test("nini-tools", "tool_contract_parity")
-        add("T1", "cargo test -p nini-tools --test tool_contract_parity", ok, detail)
+        ok, detail = pi_contracts_extract()
+        add("T1", "python3 scripts/pi-tool-contracts.py --extract", ok, detail)
 
     # T2 ls 工具
     ok, detail = ls_registered()
     add("T2", "ls 工具已实现、导出并注册（静态判定）", ok, detail)
     if not args.quick:
-        ok2, detail2 = cargo_test("nini-tools", "tool_contract_parity")
-        add("T2", "cargo test -p nini-tools --test tool_contract_parity（ls 的契约也对齐）",
+        ok2, detail2 = ls_unit_tests()
+        add("T2", "cargo test -p nini-tools --lib ls（ls 的契约/行为由单测钉住）",
             ok2, detail2)
 
     if not args.quick:
