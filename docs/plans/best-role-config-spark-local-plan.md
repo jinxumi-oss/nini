@@ -1,5 +1,9 @@
 # 最佳岗位配置计划：spark-x2.6 云端主力 + 本地写代码（待审查）
 
+> **历史参考，非现行标准。** 现行标准（2026-12-09 owner 编排）见
+> [`role-config-alignment-decision.md`](role-config-alignment-decision.md) 与
+> `crates/nini-core/src/agent_roles.rs` 的 ROLE_CONFIGS。
+
 Status: **待用户审查**（2026-11-27）
 驱动：用户决策——舍弃即将到期的 MiniMax-M3/M2.7，转向 spark-x2.6（调研/理解）+ spark-x2.6-4b（审查），写代码用本地，能用本地尽量用本地，最小依赖获取最高质量。
 

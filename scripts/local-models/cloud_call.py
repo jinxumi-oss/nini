@@ -7,9 +7,11 @@ nini 云端岗位调用客户端（限流器封装）
 - 429 = 限流（短退避 1~2s 重试）；400 = 真实超限（缩短输入/分块，不重试同请求）
 - usage.input_tokens 不可靠，不以它判断上下文
 
-用法：
-  cloud_call.py --role plan --prompt "..."        # 计划侧(spark-x2.6)
-  cloud_call.py --role review --prompt "..."      # 计划审查(mimo-v2.6-flash)
+用法（运维工具；岗位→模型匹配标准为 crates/nini-core/src/agent_roles.rs 的
+ROLE_CONFIGS，见 docs/plans/role-config-alignment-decision.md；此处 --role 映射
+为历史运维映射）：
+  cloud_call.py --role plan --prompt "..."        # 计划侧（历史映射：spark-x2.6）
+  cloud_call.py --role review --prompt "..."      # 计划审查（历史映射：deepseek-v4.1-flash）
   cloud_call.py --role plan --prompt "..." --max-tokens 2000
 """
 import argparse, json, time, threading, urllib.request, urllib.error, sys
