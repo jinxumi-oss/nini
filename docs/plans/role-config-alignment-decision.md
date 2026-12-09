@@ -34,16 +34,18 @@
 
 | 岗位 | provider | model | thinking | vision |
 |---|---|---|---|---|
-| scout | local-dsv4pro（:8126） | DeepSeek-V4-Pro-Qwen3.5-4B-UNCENSORED-heretic | high | 必配 |
+| scout | local-dsv4pro（:8126） | DeepSeek-V4-Pro-Qwen3.5-4B-UNCENSORED-heretic | off | 必配 |
 | planner | local-dsv4pro（:8126） | 同上 | high | 不配 |
 | gate | sapis（api.sapis.cn/v1） | glm-5.3-flash | high（对抗审查中枢，继承原 gate 最高档位；云端 flash 无显存约束） | 明确不配 |
 | worker | local-gptoss（:8796） | openai_gpt-oss-20b-MXFP4 | off | 按需（vision 字段声明保留） |
 | verifier | local-coder（:8793） | Qwen3-Coder-30B-A3B-Instruct | off | 必配 |
 | auditor | sapis（api.sapis.cn/v1） | glm-5.3-flash | medium（继承原 auditor 深度审计定位，按需触发；flash 按 token 计费，避免 high 放大成本） | 不配 |
 
-思考档位口径：主力岗（scout/planner）为 high，与 `settings.json`
-`default_thinking_level=high` 一致；执行/验收岗（worker/verifier）为 off；
-gate/auditor 按 glm-flash 定位定档，理由已写入 `ROLE_CONFIGS` 表内注释。
+思考档位口径：planner 为 high（主力管「思考」，与 `settings.json`
+`default_thinking_level=high` 一致，直测开/关思考均能产出合规计划）；scout 为 off
+（严格输出契约的取证岗，实测 high 思考在真实工具上下文下发生结论性漂移，见 §7
+第二笔登记）；执行/验收岗（worker/verifier）为 off；gate/auditor 按 glm-flash
+定位定档，理由已写入 `ROLE_CONFIGS` 表内注释。
 
 **兜底保留**：xfyun provider 与 spark-x2.6 / spark-x2.6-4b 常量保留为云端兜底，
 不分配任何岗位（`models.json` 中的声明一并保留）。
@@ -99,3 +101,10 @@ gate/auditor 按 glm-flash 定位定档，理由已写入 `ROLE_CONFIGS` 表内�
 
 - 2026-12-09：初版。旧标准（讯飞 spark 安排）→ 新标准（owner 编排，§3），
   接入一致性门禁，完成冗余集对齐/标注。
+- 2026-12-09（第二笔）：scout thinking high → off，并在 scout 系统提示词补铁律
+  「只读工具集（find/grep/ls/read/vision）是角色边界、不是环境事实，严禁输出
+  任务可行性/验证结果/工具能力结论」。证据：2026-12-09 16:45 真实全档 workflow
+  复跑中，scout 在 high 思考下输出「验证失败：无法创建文件 out.txt / 当前工具集
+  无法完成任务」的可行性结论，把自身只读工具边界误当环境事实，污染 planner 输入
+  （planner 据此产出无合规变更单元的计划导致解析失败；对照直测：planner 提示词
+  开/关思考均合规，失败系下游污染，故 planner 保持 high 不动）。

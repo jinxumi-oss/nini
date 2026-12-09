@@ -18,16 +18,18 @@
 //!
 //! | 岗位 | 主模型 | 思考档位 | 视觉 |
 //! |---|---|---|---|
-//! | scout | DeepSeek-V4-Pro-Qwen3.5-4B-UNCENSORED-heretic（local-dsv4pro） | high | ✅ 必配（获取事实） |
+//! | scout | DeepSeek-V4-Pro-Qwen3.5-4B-UNCENSORED-heretic（local-dsv4pro） | off | ✅ 必配（获取事实） |
 //! | planner | DeepSeek-V4-Pro-Qwen3.5-4B-UNCENSORED-heretic（local-dsv4pro） | high | ❌ |
 //! | gate | glm-5.3-flash（sapis） | high | ❌ **明确不配** |
 //! | worker | openai_gpt-oss-20b-MXFP4（local-gptoss） | off | ⚙️ 按需 |
 //! | verifier | Qwen3-Coder-30B-A3B-Instruct（local-coder） | off | ✅ 必配（确认事实） |
 //! | auditor | glm-5.3-flash（sapis） | medium | ❌ |
 //!
-//! 分配逻辑：调研/规划（主力，管「思考」）用本地 `local-dsv4pro` 的
-//! DeepSeek-V4-Pro-4B，思考档位 high（与 settings.json `default_thinking_level=high`
-//! 一致）；gate/auditor 用云端 `sapis` 的 glm-5.3-flash（gate 为对抗审查中枢，
+//! 分配逻辑：调研/规划（主力）用本地 `local-dsv4pro` 的
+//! DeepSeek-V4-Pro-4B —— scout 思考档位 off（严格输出契约的取证岗，实测：
+//! high 思考在真实工具上下文下发生结论性漂移），planner 思考档位 high
+//!（主力管「思考」，与 settings.json `default_thinking_level=high` 一致，
+//! 直测两档均合规）；gate/auditor 用云端 `sapis` 的 glm-5.3-flash（gate 为对抗审查中枢，
 //! 继承原 gate 最高档位 high；auditor 继承原深度审计定位，按需触发，档位 medium）；
 //! 执行（worker）用本地 `local-gptoss` 的 GPT-OSS-20b，思考 off；验收（verifier）用
 //! 本地 `local-coder` 的 Qwen3-Coder-30B，思考 off；视觉管「看」（scout/verifier 必配，
@@ -136,11 +138,14 @@ pub const MODEL_GLM_53_FLASH: &str = "glm-5.3-flash";
 /// 六个岗位的配置表 —— **单一真源**。
 pub static ROLE_CONFIGS: &[RoleConfig] = &[
     // ─── scout：调研取证，配视觉（主力岗，本地 dsv4pro）───
+    // 思考档位理由：scout 是严格输出契约的取证岗；实测 high 思考在真实工具上下文下
+    // 发生结论性漂移（把只读工具边界误当环境事实，输出可行性结论，污染 planner 输入），
+    // 故思考 Off —— 关思考提升契约遵守度（与表内 spark-4b 思考关的实测注释同逻辑）。
     RoleConfig {
         role: RoleKind::Scout,
         provider: PROVIDER_LOCAL_DSV4PRO,
         model: MODEL_DSV4PRO_4B,
-        thinking: ThinkingLevel::High,
+        thinking: ThinkingLevel::Off,
         vision_enabled: true,
         vision_provider: Some(PROVIDER_LOCAL_VISION),
         vision_model: Some(MODEL_QWEN3_VL_4B),
@@ -297,8 +302,7 @@ mod tests {
 
     #[test]
     fn dsv4pro_for_scout_planner() {
-        // 调研/规划（主力，管「思考」）用本地 local-dsv4pro 的
-        // DeepSeek-V4-Pro-4B，思考档位 high（与 settings.json 默认档一致）。
+        // 调研/规划（主力）用本地 local-dsv4pro 的 DeepSeek-V4-Pro-4B。
         for role in [RoleKind::Scout, RoleKind::Planner] {
             let c = get(role).expect("配置存在");
             assert_eq!(
@@ -311,13 +315,32 @@ mod tests {
                 "岗位 {:?} 应配本地 dsv4pro 主力模型",
                 role
             );
-            assert_eq!(
-                c.thinking,
-                ThinkingLevel::High,
-                "岗位 {:?} 主力管思考，档位应为 high",
-                role
-            );
         }
+    }
+
+    #[test]
+    fn scout_thinking_off_for_contract_obedience() {
+        // scout 是严格输出契约的取证岗，思考必须关闭：实测 high 思考在真实工具
+        // 上下文下发生结论性漂移（把只读工具边界误当环境事实、输出可行性结论，
+        // 污染 planner 输入），关思考提升契约遵守度。
+        let c = get(RoleKind::Scout).expect("配置存在");
+        assert_eq!(
+            c.thinking,
+            ThinkingLevel::Off,
+            "scout 思考必须关闭（严格输出契约的取证岗，high 实测漂移）"
+        );
+    }
+
+    #[test]
+    fn planner_keeps_high_thinking() {
+        // planner 保持 high 不动：直测开/关思考均能产出合规计划，
+        // 真实复跑的失败是 scout 事实污染的下游，planner 本身无问题。
+        let c = get(RoleKind::Planner).expect("配置存在");
+        assert_eq!(
+            c.thinking,
+            ThinkingLevel::High,
+            "planner 保持 high（主力管思考，直测两档均合规）"
+        );
     }
 
     #[test]
