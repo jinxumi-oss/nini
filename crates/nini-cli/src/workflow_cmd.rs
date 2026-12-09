@@ -64,8 +64,8 @@ pub(crate) async fn run_workflow(
         }
     };
 
-    // 按岗位构造 provider：每岗连各自的模型服务（scout/planner/verifier →
-    // 讯飞 spark-x2.6-4b，gate → 讯飞 spark-x2.6，worker → 本地 8793）。
+    // 按岗位构造 provider：每岗连各自的模型服务（scout/planner → 本地 8126 dsv4pro，
+    // worker → 本地 8796 GPT-OSS，verifier → 本地 8793 Qwen3-Coder，gate/auditor → sapis 云端）。
     // 构造失败的岗位回落共享 provider 并在 stderr 说明（build_role_providers 内部）。
     let role_providers = crate::app::build_role_providers(&user_models, &workflow_provider);
 

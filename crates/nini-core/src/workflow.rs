@@ -2727,17 +2727,17 @@ mod tests {
     }
 
     #[test]
-    fn build_run_config_for_scout_uses_spark_4b() {
+    fn build_run_config_for_scout_uses_dsv4pro_high_thinking() {
         let cfg = build_run_config(RoleKind::Scout).expect("scout 配置存在");
         assert_eq!(
             cfg.model,
-            crate::agent_roles::MODEL_SPARK_X26_4B,
-            "scout 应走讯飞 spark-x2.6-4b"
+            crate::agent_roles::MODEL_DSV4PRO_4B,
+            "scout 应走本地 dsv4pro 主力模型"
         );
         assert_eq!(
             cfg.reasoning,
-            Some(crate::provider::ThinkingLevel::Off),
-            "scout 思考必须关闭"
+            Some(crate::provider::ThinkingLevel::High),
+            "scout 思考档位应为 high（与 settings.json default_thinking_level 一致）"
         );
     }
 

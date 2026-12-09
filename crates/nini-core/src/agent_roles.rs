@@ -10,23 +10,28 @@
 //!
 //! - **视觉模型**（`local-vision` / Qwen3-VL-4B）**只描述事实，不思考、不判断、
 //!   不做决策**。它是感知通道，输出视觉事实，传递给主模型。
-//! - **主模型**（`xfyun` / spark-x2.6-4b 担调研/规划/验收，spark-x2.6 担 gate/审计）接收视觉事实，
+//! - **主模型**（主力调研/规划走本地 `local-dsv4pro`，gate/审计走云端 `sapis`，
+//!   执行走本地 `local-gptoss`，验收走本地 `local-coder`）接收视觉事实，
 //!   负责**思考、判断、决策、下达下一步**。
 //!
 //! # 模型与岗位分配
 //!
 //! | 岗位 | 主模型 | 思考档位 | 视觉 |
 //! |---|---|---|---|
-//! | scout | spark-x2.6-4b（讯飞） | Off | ✅ 必配（获取事实） |
-//! | planner | spark-x2.6-4b（讯飞） | Off | ❌ |
-//! | gate | spark-x2.6（讯飞） | high | ❌ **明确不配** |
-//! | worker | Qwen3-Coder-30B（本地） | Off | ⚙️ 按需 |
-//! | verifier | spark-x2.6-4b（讯飞） | Off | ✅ 必配（确认事实） |
-//! | auditor | spark-x2.6（讯飞） | medium | ❌ |
+//! | scout | DeepSeek-V4-Pro-Qwen3.5-4B-UNCENSORED-heretic（local-dsv4pro） | high | ✅ 必配（获取事实） |
+//! | planner | DeepSeek-V4-Pro-Qwen3.5-4B-UNCENSORED-heretic（local-dsv4pro） | high | ❌ |
+//! | gate | glm-5.3-flash（sapis） | high | ❌ **明确不配** |
+//! | worker | openai_gpt-oss-20b-MXFP4（local-gptoss） | off | ⚙️ 按需 |
+//! | verifier | Qwen3-Coder-30B-A3B-Instruct（local-coder） | off | ✅ 必配（确认事实） |
+//! | auditor | glm-5.3-flash（sapis） | medium | ❌ |
 //!
-//! 分配逻辑：调研/规划/验收三岗位用讯飞 spark-x2.6-4b（实测：思考必须关，
-//! 否则思考循环吃光预算产出空结果）；编码岗用本地 Qwen3-Coder-30B；gate 用 xfyun 的
-//! spark-x2.6（强推理，管对抗性方向审查）；auditor 用 spark-x2.6 做深度审计；视觉管「看」。
+//! 分配逻辑：调研/规划（主力，管「思考」）用本地 `local-dsv4pro` 的
+//! DeepSeek-V4-Pro-4B，思考档位 high（与 settings.json `default_thinking_level=high`
+//! 一致）；gate/auditor 用云端 `sapis` 的 glm-5.3-flash（gate 为对抗审查中枢，
+//! 继承原 gate 最高档位 high；auditor 继承原深度审计定位，按需触发，档位 medium）；
+//! 执行（worker）用本地 `local-gptoss` 的 GPT-OSS-20b，思考 off；验收（verifier）用
+//! 本地 `local-coder` 的 Qwen3-Coder-30B，思考 off；视觉管「看」（scout/verifier 必配，
+//! worker 按需声明）。xfyun / spark 系列保留为云端兜底，不分配任何岗位（见下方常量）。
 
 use crate::provider::ThinkingLevel;
 
@@ -87,9 +92,11 @@ pub struct RoleConfig {
     /// 是否配视觉感知通道。
     /// `true` 时，该岗位可调用视觉模型获取事实，再由主模型思考。
     pub vision_enabled: bool,
-    /// 视觉模型的 provider id（`vision_enabled` 为 true 时有效）。
+    /// 视觉模型的 provider id。**声明性真源**：声明该岗位可用的视觉通道
+    ///（必配岗为 `true`，worker 按需声明保留此字段）。
+    /// 运行时标准是 VisionTool 的 `VISION_*` 环境变量（见 vision.rs 模块头）。
     pub vision_provider: Option<&'static str>,
-    /// 视觉模型 id（`vision_enabled` 为 true 时有效）。
+    /// 视觉模型 id。与 `vision_provider` 同口径：声明性真源，运行时取环境变量。
     pub vision_model: Option<&'static str>,
     /// 职责：这个岗位做什么。
     pub duty: &'static str,
@@ -97,60 +104,68 @@ pub struct RoleConfig {
     pub boundary: &'static str,
 }
 
-/// 讯飞星火 MaaS provider id（Anthropic 兼容端点，轻量模型仍在用）。
+/// 讯飞星火 MaaS provider id（Anthropic 兼容端点）。**云端兜底**，不分配任何岗位。
 pub const PROVIDER_XFYUN: &str = "xfyun";
 /// 本地视觉模型 provider id（llama.cpp OpenAI 兼容端点）。
 pub const PROVIDER_LOCAL_VISION: &str = "local-vision";
-/// SAPIS 聚合端点 provider id（在 `~/.nini/agent/models.json` 中声明；当前无岗位使用，保留供回切）。
+/// SAPIS 聚合端点 provider id（在 `~/.nini/agent/models.json` 中声明；分配给 gate/auditor 岗）。
 pub const PROVIDER_SAPIS: &str = "sapis";
-/// 本地调研/规划/验收岗 provider id（llama.cpp OpenAI 兼容端点，端口 8126；当前无岗位使用，保留供回切）。
+/// 本地主力岗（调研/规划）provider id（llama.cpp OpenAI 兼容端点，端口 8126；分配给 scout/planner 岗）。
 pub const PROVIDER_LOCAL_DSV4PRO: &str = "local-dsv4pro";
-/// 本地编码岗 provider id（llama.cpp OpenAI 兼容端点，端口 8793）。
+/// 本地执行岗（worker）provider id（llama.cpp OpenAI 兼容端点，端口 8796）。
+pub const PROVIDER_LOCAL_GPTOSS: &str = "local-gptoss";
+/// 本地验收岗（verifier）provider id（llama.cpp OpenAI 兼容端点，端口 8793）。
 pub const PROVIDER_LOCAL_CODER: &str = "local-coder";
 
-/// 强推理主模型：讯飞星火 spark-x2.6，做"想和判"（gate 对抗审查 + auditor 深度审计）。
+/// 强推理主模型：讯飞星火 spark-x2.6。**云端兜底**，不分配任何岗位。
 pub const MODEL_SPARK_X26: &str = "spark-x2.6";
-/// 讯飞星火 4B 模型：spark-x2.6-4b（调研/规划/验收岗，思考必须关）。
+/// 讯飞星火 4B 模型：spark-x2.6-4b。**云端兜底**，不分配任何岗位。
 pub const MODEL_SPARK_X26_4B: &str = "spark-x2.6-4b";
 /// 本地视觉模型（Qwen3-VL-4B，只描述事实）。
 pub const MODEL_QWEN3_VL_4B: &str = "Qwen3VL-4B-Instruct-Q4_K_M.gguf";
 
-/// 本地调研/规划/验收岗主模型：DeepSeek-V4-Pro-Qwen3.5-4B-UNCENSORED-heretic。
+/// 本地主力岗主模型：DeepSeek-V4-Pro-Qwen3.5-4B-UNCENSORED-heretic（scout/planner）。
 pub const MODEL_DSV4PRO_4B: &str = "DeepSeek-V4-Pro-Qwen3.5-4B-UNCENSORED-heretic";
-/// 本地编码岗模型：Qwen3-Coder-30B-A3B-Instruct。
+/// 本地执行岗模型：openai_gpt-oss-20b-MXFP4（worker）。
+pub const MODEL_GPT_OSS_20B: &str = "openai_gpt-oss-20b-MXFP4";
+/// 本地验收岗模型：Qwen3-Coder-30B-A3B-Instruct（verifier）。
 pub const MODEL_QWEN3_CODER_30B: &str = "Qwen3-Coder-30B-A3B-Instruct";
+/// 云端审查模型：glm-5.3-flash（sapis；分配给 gate/auditor 岗）。
+pub const MODEL_GLM_53_FLASH: &str = "glm-5.3-flash";
 
 /// 六个岗位的配置表 —— **单一真源**。
 pub static ROLE_CONFIGS: &[RoleConfig] = &[
-    // ─── scout：调研取证，配视觉 ───
+    // ─── scout：调研取证，配视觉（主力岗，本地 dsv4pro）───
     RoleConfig {
         role: RoleKind::Scout,
-        provider: PROVIDER_XFYUN,
-        model: MODEL_SPARK_X26_4B,
-        thinking: ThinkingLevel::Off,
+        provider: PROVIDER_LOCAL_DSV4PRO,
+        model: MODEL_DSV4PRO_4B,
+        thinking: ThinkingLevel::High,
         vision_enabled: true,
         vision_provider: Some(PROVIDER_LOCAL_VISION),
         vision_model: Some(MODEL_QWEN3_VL_4B),
         duty: "调用视觉（截图/摄像头）获取第一手事实，整理成可核验事实清单（含视觉事实），输出 facts。",
         boundary: "不做计划判断，不执行变更，不审代码。只产出事实，判断交给主模型。",
     },
-    // ─── planner：规划，不配视觉 ───
+    // ─── planner：规划，不配视觉（主力岗，本地 dsv4pro）───
     RoleConfig {
         role: RoleKind::Planner,
-        provider: PROVIDER_XFYUN,
-        model: MODEL_SPARK_X26_4B,
-        thinking: ThinkingLevel::Off,
+        provider: PROVIDER_LOCAL_DSV4PRO,
+        model: MODEL_DSV4PRO_4B,
+        thinking: ThinkingLevel::High,
         vision_enabled: false,
         vision_provider: None,
         vision_model: None,
         duty: "依据事实制定计划，把计划分解为最小单元，标注依赖、文件互斥、可并行性。",
         boundary: "不执行变更，不审方向（审方向是 gate 的职责），不做验收。",
     },
-    // ─── gate：计划审查，明确不配视觉 ───
+    // ─── gate：计划审查，明确不配视觉（云端 sapis glm-5.3-flash）───
+    // 思考档位理由：gate 是对抗审查中枢（继承原 gate 最高档位定位），
+    // glm-5.3-flash 为云端推理型 flash 模型、无本地显存约束，维持最高档 high。
     RoleConfig {
         role: RoleKind::Gate,
-        provider: PROVIDER_XFYUN,
-        model: MODEL_SPARK_X26,
+        provider: PROVIDER_SAPIS,
+        model: MODEL_GLM_53_FLASH,
         thinking: ThinkingLevel::High,
         vision_enabled: false,
         vision_provider: None,
@@ -158,11 +173,11 @@ pub static ROLE_CONFIGS: &[RoleConfig] = &[
         duty: "只对计划负责：审方向是否被事实支撑、计划是否相称、分解是否最小、依赖标注是否成立。宁严勿宽，有疑就停。",
         boundary: "不审代码、不审交付物、不用视觉。结构校验（依赖/文件互斥/最小性的形式）由确定性内核做，gate 不做过载。",
     },
-    // ─── worker：执行，视觉按需 ───
+    // ─── worker：执行，视觉按需声明（本地 GPT-OSS）───
     RoleConfig {
         role: RoleKind::Worker,
-        provider: PROVIDER_LOCAL_CODER,
-        model: MODEL_QWEN3_CODER_30B,
+        provider: PROVIDER_LOCAL_GPTOSS,
+        model: MODEL_GPT_OSS_20B,
         thinking: ThinkingLevel::Off,
         vision_enabled: false,
         vision_provider: Some(PROVIDER_LOCAL_VISION),
@@ -170,11 +185,11 @@ pub static ROLE_CONFIGS: &[RoleConfig] = &[
         duty: "执行分给自己的最小单元：改自己负责的文件，跑断言，报告结果。视觉操作型任务（如 UI 自动化）按需调视觉。",
         boundary: "不越界改别的单元的文件，不审计划，不做最终验收。",
     },
-    // ─── verifier：验收，配视觉 ───
+    // ─── verifier：验收，配视觉（本地 Qwen3-Coder）───
     RoleConfig {
         role: RoleKind::Verifier,
-        provider: PROVIDER_XFYUN,
-        model: MODEL_SPARK_X26_4B,
+        provider: PROVIDER_LOCAL_CODER,
+        model: MODEL_QWEN3_CODER_30B,
         thinking: ThinkingLevel::Off,
         vision_enabled: true,
         vision_provider: Some(PROVIDER_LOCAL_VISION),
@@ -182,11 +197,13 @@ pub static ROLE_CONFIGS: &[RoleConfig] = &[
         duty: "调用视觉确认事实（端到端/回归/破坏），依据需求验收标准判断是否符合需求。",
         boundary: "不重复审计划，不执行变更。只做确认做对，不做执行。",
     },
-    // ─── auditor：深度审计，按需，不配视觉 ───
+    // ─── auditor：深度审计，按需，不配视觉（云端 sapis glm-5.3-flash）───
+    // 思考档位理由：auditor 继承原 auditor 深度审计定位、按需触发，
+    // medium 档足够支撑全量取证 + 判断；flash 按 token 计费，high 会放大按需调用成本。
     RoleConfig {
         role: RoleKind::Auditor,
-        provider: PROVIDER_XFYUN,
-        model: MODEL_SPARK_X26,
+        provider: PROVIDER_SAPIS,
+        model: MODEL_GLM_53_FLASH,
         thinking: ThinkingLevel::Medium,
         vision_enabled: false,
         vision_provider: None,
@@ -264,70 +281,102 @@ mod tests {
 
     #[test]
     fn strong_model_for_auditor_role() {
-        // 想和判的岗位中，auditor 用讯飞 spark-x2.6（深度审计）；
-        // gate 同用 spark-x2.6（见 gate_uses_xfyun_spark_high_thinking），
-        // 调研/规划/验收三岗用 spark-x2.6-4b（见 spark_4b_for_scout_planner_verifier）。
+        // 想和判的岗位中，auditor 用云端 sapis 的 glm-5.3-flash（深度审计）；
+        // gate 同用 glm-5.3-flash（见 gate_uses_sapis_glm_high_thinking），
+        // 调研/规划主力岗用本地 dsv4pro（见 dsv4pro_for_scout_planner）。
         let c = get(RoleKind::Auditor).expect("配置存在");
         assert_eq!(
-            c.model, MODEL_SPARK_X26,
-            "auditor 是判断岗，应配强模型 spark-x2.6"
+            c.provider, PROVIDER_SAPIS,
+            "auditor 是判断岗，应走云端 sapis provider"
+        );
+        assert_eq!(
+            c.model, MODEL_GLM_53_FLASH,
+            "auditor 是判断岗，应配云端 glm-5.3-flash"
         );
     }
 
     #[test]
-    fn spark_4b_for_scout_planner_verifier() {
-        // 调研/规划/验收三岗位用讯飞 spark-x2.6-4b，思考关闭。
-        for role in [RoleKind::Scout, RoleKind::Planner, RoleKind::Verifier] {
+    fn dsv4pro_for_scout_planner() {
+        // 调研/规划（主力，管「思考」）用本地 local-dsv4pro 的
+        // DeepSeek-V4-Pro-4B，思考档位 high（与 settings.json 默认档一致）。
+        for role in [RoleKind::Scout, RoleKind::Planner] {
             let c = get(role).expect("配置存在");
             assert_eq!(
-                c.provider, PROVIDER_XFYUN,
-                "岗位 {:?} 应走 xfyun provider",
+                c.provider, PROVIDER_LOCAL_DSV4PRO,
+                "岗位 {:?} 应走本地 local-dsv4pro provider",
                 role
             );
             assert_eq!(
-                c.model, MODEL_SPARK_X26_4B,
-                "岗位 {:?} 应配讯飞 spark-x2.6-4b",
+                c.model, MODEL_DSV4PRO_4B,
+                "岗位 {:?} 应配本地 dsv4pro 主力模型",
                 role
             );
             assert_eq!(
                 c.thinking,
-                ThinkingLevel::Off,
-                "岗位 {:?} 思考必须关闭（实测思考循环会吃光预算）",
+                ThinkingLevel::High,
+                "岗位 {:?} 主力管思考，档位应为 high",
                 role
             );
         }
     }
 
     #[test]
-    fn local_coder_for_worker() {
-        // 编码岗用本地 Qwen3-Coder-30B，思考关闭。
+    fn local_gptoss_for_worker() {
+        // 执行岗用本地 GPT-OSS-20b，思考关闭；视觉字段按声明保留（按需，运行时标准是环境变量）。
         let c = get(RoleKind::Worker).expect("配置存在");
         assert_eq!(
-            c.provider, PROVIDER_LOCAL_CODER,
-            "worker 应走本地 local-coder provider"
+            c.provider, PROVIDER_LOCAL_GPTOSS,
+            "worker 应走本地 local-gptoss provider"
         );
-        assert_eq!(
-            c.model, MODEL_QWEN3_CODER_30B,
-            "worker 应配本地 Qwen3-Coder-30B"
-        );
+        assert_eq!(c.model, MODEL_GPT_OSS_20B, "worker 应配本地 GPT-OSS-20b");
         assert_eq!(c.thinking, ThinkingLevel::Off, "worker 思考必须关闭");
+        assert!(!c.vision_enabled, "worker 视觉为按需声明，不默认启用");
+        assert!(
+            c.vision_provider.is_some(),
+            "worker 按需视觉的字段声明必须保留"
+        );
+        assert!(
+            c.vision_model.is_some(),
+            "worker 按需视觉的字段声明必须保留"
+        );
     }
 
     #[test]
-    fn gate_uses_xfyun_spark_high_thinking() {
-        // gate 是决策中枢：用 xfyun spark-x2.6（强推理）+ 最高思考档位做对抗。
+    fn local_coder_for_verifier() {
+        // 验收岗用本地 Qwen3-Coder-30B，思考关闭。
+        let c = get(RoleKind::Verifier).expect("配置存在");
+        assert_eq!(
+            c.provider, PROVIDER_LOCAL_CODER,
+            "verifier 应走本地 local-coder provider"
+        );
+        assert_eq!(
+            c.model, MODEL_QWEN3_CODER_30B,
+            "verifier 应配本地 Qwen3-Coder-30B"
+        );
+        assert_eq!(c.thinking, ThinkingLevel::Off, "verifier 思考必须关闭");
+    }
+
+    #[test]
+    fn gate_uses_sapis_glm_high_thinking() {
+        // gate 是决策中枢：用云端 sapis glm-5.3-flash（强推理）+ 最高思考档位做对抗。
         let gate = get(RoleKind::Gate).expect("gate 配置存在");
-        assert_eq!(gate.provider, PROVIDER_XFYUN, "gate 应走 xfyun provider");
-        assert_eq!(gate.model, MODEL_SPARK_X26, "gate 应配 spark-x2.6");
+        assert_eq!(gate.provider, PROVIDER_SAPIS, "gate 应走 sapis provider");
+        assert_eq!(gate.model, MODEL_GLM_53_FLASH, "gate 应配 glm-5.3-flash");
         assert_eq!(gate.thinking, ThinkingLevel::High, "gate 应配最高思考档位");
         assert!(!gate.vision_enabled, "gate 不能配视觉");
     }
 
     #[test]
-    fn auditor_uses_xfyun_spark() {
-        // auditor 深度审计用讯飞 spark-x2.6（用户决策：深度审计用 spark-x2.6）。
+    fn auditor_uses_sapis_glm_medium_thinking() {
+        // auditor 深度审计用云端 sapis glm-5.3-flash（继承原深度审计定位，按需触发，档位 medium）。
         let c = get(RoleKind::Auditor).expect("配置存在");
-        assert_eq!(c.provider, PROVIDER_XFYUN, "auditor 应走 xfyun provider");
-        assert_eq!(c.model, MODEL_SPARK_X26, "auditor 应配 spark-x2.6");
+        assert_eq!(c.provider, PROVIDER_SAPIS, "auditor 应走 sapis provider");
+        assert_eq!(c.model, MODEL_GLM_53_FLASH, "auditor 应配 glm-5.3-flash");
+        assert_eq!(
+            c.thinking,
+            ThinkingLevel::Medium,
+            "auditor 按需深度审计，档位应为 medium"
+        );
+        assert!(!c.vision_enabled, "auditor 不配视觉");
     }
 }

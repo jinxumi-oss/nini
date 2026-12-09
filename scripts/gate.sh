@@ -243,6 +243,17 @@ else
   bad "CHANGELOG 测试数无法解析" "把数字整句删掉不该让这项检查消失"
 fi
 
+# --- 6b. 岗位配置 ↔ models.json 一致性（防岗位匹配漂移的硬支点）------------
+# ROLE_CONFIGS 是岗位→模型匹配的单一真源；每个岗位的 provider+model 必须在
+# ~/.nini/agent/models.json 中有声明——否则岗位运行时会以 unknown provider 死亡。
+# 改表忘改声明，这一条直接红；models.json 不存在（CI）时脚本自行跳过、退出 0。
+head2 "岗位配置一致性"
+if python3 scripts/check-role-config.py; then
+  ok "ROLE_CONFIGS ↔ models.json"
+else
+  bad "ROLE_CONFIGS ↔ models.json" "岗位表与模型声明不一致，见上方逐岗输出"
+fi
+
 # --- 7. 录屏对照（慢，需 tmux + 真 Pi）------------------------------------
 head2 "链② 对照"
 if [[ $FULL -eq 1 ]]; then

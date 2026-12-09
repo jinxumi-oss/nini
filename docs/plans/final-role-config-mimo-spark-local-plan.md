@@ -1,5 +1,9 @@
 # 岗位配置优化计划：spark-x2.6（计划侧）+ deepseek-v4.1-flash（审查）+ 本地执行（已执行并验证）
 
+> **历史参考，非现行标准。** 现行标准（2026-12-09 owner 编排）见
+> [`role-config-alignment-decision.md`](role-config-alignment-decision.md) 与
+> `crates/nini-core/src/agent_roles.rs` 的 ROLE_CONFIGS。
+
 Status: **已执行并验证**（2026-11-28 全岗位完成）
 驱动：用户决策——计划与计划审查不同模型（独立制衡）；角色互换后**计划侧=spark-x2.6、计划审查=mimo-v2.6-flash**；写代码用本地；能用本地尽量本地，最小依赖最高质量。岗位不变，基于实测约束优化调度细节。
 
