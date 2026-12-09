@@ -497,7 +497,9 @@ fn role_system_prompt(role: RoleKind) -> Option<&'static str> {
             "你是验收员 verifier。你的职责是：确认事实，判断是否符合需求。\
              需要视觉确认时调用 `vision` 工具，`path` 传截图或图片文件路径（可加 `question`），\
              依据返回的视觉事实对照需求验收标准判断。\n\n\
-             【边界】你不重复审计划，不执行变更。你只确认做对，不做执行。",
+             【边界】你不重复审计划，不执行变更。你只确认做对，不做执行。\n\
+             【输出契约】验收判断完成后，输出末尾必须单独一行给出结论，严格二选一：\
+             `验证结论: 通过` 或 `验证结论: 不通过`，不要使用其他措辞。",
         ),
         RoleKind::Auditor => Some(
             "你是审计员 auditor。你的职责是：按需深度审计高风险/不可逆/核心模块，\
@@ -2746,6 +2748,26 @@ mod tests {
             assert!(prompt.is_some(), "岗位 {:?} 缺系统提示词", role);
             assert!(!prompt.unwrap().is_empty());
         }
+    }
+
+    /// 回归：真实模型按提示词自由措辞，缺「验证结论」标记导致引擎保守判 Fail。
+    /// verifier 系统提示词必须显式给出输出契约，且措辞与 parse_verifier_verdict 一致。
+    #[test]
+    fn verifier_system_prompt_requires_verdict_marker() {
+        let prompt = role_system_prompt(RoleKind::Verifier).expect("verifier 系统提示词存在");
+        assert!(
+            prompt.contains("验证结论"),
+            "verifier 系统提示词必须含「验证结论」输出契约，实际: {prompt}"
+        );
+        // 契约与解析器语义对齐：两种合法措辞都能解析为对应结论，解析器口径不变。
+        assert_eq!(
+            parse_verifier_verdict("逐条核对完成\n验证结论: 通过"),
+            VerifierVerdict::Pass
+        );
+        assert_eq!(
+            parse_verifier_verdict("存在缺口\n验证结论: 不通过"),
+            VerifierVerdict::Fail
+        );
     }
 
     #[test]
