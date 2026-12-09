@@ -14,7 +14,7 @@ mod planner_debug {
     #[tokio::test]
     async fn planner_stage_debug() {
         // 本测试是手动调试探针，不是单元测试：会真实调用岗位配置的模型
-        // （当前 planner = 讯飞 spark-x2.6-4b，provider 取自 agent_roles 单一真源）。
+        // （当前 planner = 本地 dsv4pro DeepSeek-V4-Pro-4B，provider 取自 agent_roles 单一真源）。
         // 只在显式开启（NINI_RUN_DEBUG_PROBES=1）时运行，否则跳过。这样常规
         // `cargo test` 既不会因 build_provider 对未知 provider process::exit(2)
         // （同套件 provider_factory 沙箱测试会竞争污染 NINI_AGENT_DIR）带崩二进制，

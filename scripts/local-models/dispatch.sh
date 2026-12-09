@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # nini 本地模型团队调度脚本
+# 岗位→模型匹配的唯一真源：crates/nini-core/src/agent_roles.rs 的 ROLE_CONFIGS。
+# 本脚本是运维调度脚本，非匹配标准；岗位模型变更时先改表，再调整此处调度。
 # 用法: dispatch.sh <岗位> [参数...]
 #   岗位: main(主力/理解计划审查调研) | coder(写代码) | test(测试) | network(网络/执行) | stop <岗位> | status
 # 设计: 主力常驻 8792；专项按需拉起、用完释放（8GB 显存无法全开，错峰调度）
