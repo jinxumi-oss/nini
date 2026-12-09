@@ -1,7 +1,7 @@
 //! v0.17 全流水线 E2E：scout(视觉) → planner → gate → worker → verifier
 //!
-//! 用真实的本地模型服务（8126 dsv4pro / 8790 Qwen3VL / 8793 coder）与
-//! 云端 xfyun（gate）跑完整 workflow，验证：
+//! 用真实的本地模型服务（8126 dsv4pro / 8796 GPT-OSS / 8793 Qwen3-Coder /
+//! 8790 Qwen3VL）与云端 sapis（gate）跑完整 workflow，验证：
 //! 1. 岗位表的 provider 映射能真实构造出各岗位的模型连接
 //! 2. vision 工具在 scout/verifier 岗位可用（未配视觉的岗位结构性拿不到）
 //! 3. 端到端产出 facts/plan/changes/verify 与交付文件

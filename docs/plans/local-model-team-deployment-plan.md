@@ -36,6 +36,10 @@ Status: **待执行**（2026-11-26）
 
 ## 3. 团队编排（已调研核实，8GB 约束下的分工）
 
+> **历史参考，非现行标准。** 本节岗位表为 2026-11 脚本时代编排；现行标准
+>（2026-12-09 owner 编排）见 [`role-config-alignment-decision.md`](role-config-alignment-decision.md)
+> 与 `crates/nini-core/src/agent_roles.rs` 的 ROLE_CONFIGS。
+
 **核心约束**：8GB 显存无法让大模型同时全开 → 「**1 主力常驻 + N 专项按需调度**」，契合 nini 多模型调度（AGENTS.md §5.1）。
 
 | 岗位 | 模型 | 类型 | 显存策略 | 端口 |

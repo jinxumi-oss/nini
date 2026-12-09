@@ -454,7 +454,9 @@ fn role_system_prompt(role: RoleKind) -> Option<&'static str> {
              3. 材料中没有的信息写「材料未提及」，禁止用常识填补。\
              4. 严禁提及任何尚未创建的文件、交付物，或需求中提到的动作（创建、执行、验收）：\
              不描述、不推断、不表态、不写结论。即使需求写了这些动作，那也是后续岗位的职责。\
-             5. 事实清单写完立即停止输出，不得添加总结、验收、展望或任何其他文字。\n\n\
+             5. 事实清单写完立即停止输出，不得添加总结、验收、展望或任何其他文字。\
+             6. 你的工具集是只读调研工具集（find/grep/ls/read/vision），缺少写/执行能力是**角色边界**，不是环境事实。\
+             严禁输出任何关于任务可行性、验证结果、工具能力是否足够的结论或判断。\n\n\
              【输出格式】把整个事实清单包在 <facts> 与 </facts> 标签之间，标签外的内容\
              会被引擎丢弃，所以标签外一个字都不要写。标签内每条一行：- 事实（证据：原文摘录）。\
              禁止使用 Markdown 表格。\n\n\
@@ -2727,17 +2729,37 @@ mod tests {
     }
 
     #[test]
-    fn build_run_config_for_scout_uses_spark_4b() {
+    fn build_run_config_for_scout_uses_dsv4pro_off_thinking() {
         let cfg = build_run_config(RoleKind::Scout).expect("scout 配置存在");
         assert_eq!(
             cfg.model,
-            crate::agent_roles::MODEL_SPARK_X26_4B,
-            "scout 应走讯飞 spark-x2.6-4b"
+            crate::agent_roles::MODEL_DSV4PRO_4B,
+            "scout 应走本地 dsv4pro 主力模型"
         );
         assert_eq!(
             cfg.reasoning,
             Some(crate::provider::ThinkingLevel::Off),
-            "scout 思考必须关闭"
+            "scout 思考必须关闭（严格输出契约的取证岗，high 实测结论性漂移）"
+        );
+    }
+
+    /// 回归：2026-12-09 真实复跑中，scout 在 high 思考下把自身只读工具边界误当
+    /// 环境事实，输出「工具集无法完成任务」的可行性结论，污染 planner 输入。
+    /// 提示词必须显式声明只读工具集是角色边界，并严禁输出可行性/验证结论。
+    #[test]
+    fn scout_system_prompt_forbids_feasibility_conclusions() {
+        let prompt = role_system_prompt(RoleKind::Scout).expect("scout 系统提示词存在");
+        assert!(
+            prompt.contains("角色边界"),
+            "scout 系统提示词必须声明只读工具集是角色边界，实际: {prompt}"
+        );
+        assert!(
+            prompt.contains("任务可行性"),
+            "scout 系统提示词必须严禁输出任务可行性结论，实际: {prompt}"
+        );
+        assert!(
+            prompt.contains("严禁输出"),
+            "scout 系统提示词必须有严禁性铁律措辞，实际: {prompt}"
         );
     }
 
