@@ -19,6 +19,11 @@ Thumbs.db
 *.tmp
 .cache/
 
+# Repo hygiene — 历史误入的临时产物，清理后防回漏
+log*.txt
+.understand-anything/
+release/
+
 # Local agent scaffolding (pi sub-agents) — not part of the project
 .pi/
 
