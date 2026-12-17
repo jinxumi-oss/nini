@@ -1391,6 +1391,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "nini-prof"
+version = "1.2.0"
+dependencies = [
+ "async-stream",
+ "futures-util",
+ "nini-ai",
+ "nini-core",
+ "nini-session",
+ "nini-tools",
+ "nini-tui",
+ "ratatui",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "nini-session"
 version = "1.2.0"
 dependencies = [
