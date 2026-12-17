@@ -14,7 +14,7 @@ mod scout_debug {
     #[tokio::test]
     async fn scout_stage_debug() {
         // 与 planner_debug 同型：手动调试探针，非单元测试，会真实调用岗位配置的模型
-        // （当前 scout = 讯飞 spark-x2.6-4b，provider 取自 agent_roles 单一真源）。
+        // （当前 scout = 本地 dsv4pro DeepSeek-V4-Pro-4B，provider 取自 agent_roles 单一真源）。
         // 只在显式开启（NINI_RUN_DEBUG_PROBES=1）时运行，否则跳过，避免常规套件
         // 被 build_provider 的 exit(2) 或真实模型调用阻塞。
         //
