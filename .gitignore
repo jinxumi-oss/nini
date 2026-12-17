@@ -40,3 +40,8 @@ secrets/
 # 注释必须单独一行：gitignore 只认行首的 #，行尾的 # 是模式的一部分。
 /captures/
 scripts/__pycache__/
+
+# Repo hygiene — 历史误入的临时产物，清理后防回漏
+log*.txt
+.understand-anything/
+release/
