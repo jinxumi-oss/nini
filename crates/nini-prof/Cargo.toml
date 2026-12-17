@@ -1,0 +1,26 @@
+[package]
+name = "nini-prof"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+# Phase-0 efficiency profiling harness (forensic only).
+# No optimization; consumes existing workspace dependencies only.
+
+[dependencies]
+nini-core = { path = "../nini-core" }
+nini-ai = { path = "../nini-ai" }
+nini-tools = { path = "../nini-tools" }
+nini-session = { path = "../nini-session" }
+nini-tui = { path = "../nini-tui" }
+ratatui = "0.29"
+tokio = { workspace = true, features = ["full"] }
+serde_json = { workspace = true }
+futures-util = { workspace = true }
+async-stream = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

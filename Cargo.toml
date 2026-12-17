@@ -9,6 +9,7 @@ members = [
     "crates/nini-ext",
     "crates/nini-conformance",
     "crates/nini-cli",
+    "crates/nini-prof",
 ]
 
 [workspace.package]
