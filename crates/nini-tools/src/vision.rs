@@ -4,10 +4,15 @@
 //! 这是调研/验收岗位（scout / verifier）的感知通道：视觉模型**只描述事实**，
 //! 判断与决策交给主模型（见 `agent_roles.rs` 的「感知与推理分离」原则）。
 //!
-//! 端点与模型来自环境变量（默认值与 provider 注册表的 `local-vision` 条目一致）：
+//! 端点与模型来自环境变量（**运行时标准**；默认值与 provider 注册表的 `local-vision` 条目一致）：
 //!   - `VISION_BASE_URL`（默认 `http://127.0.0.1:8790/v1`）
 //!   - `VISION_MODEL`（默认 `Qwen3VL-4B-Instruct-Q4_K_M.gguf`）
 //!   - `VISION_API_KEY`（可选；llama.cpp 本地服务不鉴权）
+//!
+//! 双路径收敛口径：运行时标准是本处 `VISION_*` 环境变量；
+//! `agent_roles.rs` 中 ROLE_CONFIGS 的 `vision_provider/vision_model` 字段是
+//! **声明性真源**，只声明「哪些岗位可用视觉」，不承载端点/模型取值
+//!（见 docs/plans/role-config-alignment-decision.md）。
 
 use async_trait::async_trait;
 use nini_core::tool::*;

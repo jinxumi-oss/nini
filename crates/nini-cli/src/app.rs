@@ -1157,8 +1157,8 @@ pub(crate) async fn run_tui(mut cfg: AppConfig) -> Result<()> {
 /// v0.17：按岗位构造 provider。
 ///
 /// 每个岗位的 provider 按 `agent_roles::ROLE_CONFIGS` 表里的 `provider` id
-/// 通过 `provider_factory::build_provider` 构造（调研/规划/验收走本地 8126，
-/// 编码岗走本地 8793）。构造失败的岗位回落到共享 provider，并在 stderr
+/// 通过 `provider_factory::build_provider` 构造（主力/规划岗走本地 8126（dsv4pro），
+/// 执行走本地 8796（GPT-OSS），验收走本地 8793（Qwen3-Coder），审查走 sapis 云端）。构造失败的岗位回落到共享 provider，并在 stderr
 /// 说明原因——不静默吞掉，避免岗位静默走错模型。
 pub(crate) fn build_role_providers(
     user_models: &nini_core::settings::ModelsJson,
